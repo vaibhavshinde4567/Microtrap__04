@@ -1,0 +1,38 @@
+# MicroTrap n8n Automation & Supabase Integration Guide
+
+## Overview
+This package provides a zero-cost automation suite connecting the MicroTrap application and Supabase Cloud database with self-hosted n8n Community Edition.
+
+## Setup Instructions
+
+### 1. Supabase Database Schema
+1. Open your Supabase project SQL Editor.
+2. Run the SQL statements provided in `supabase-schemas.sql`.
+3. Verify that schemas (`user_data`, `manufacturer_data`, `government_data`, `shared_registry`, `automation_data`) and RLS policies are created successfully.
+
+### 2. Deploying Supabase Edge Functions
+1. Install Supabase CLI (`npm i -g supabase`).
+2. Link your project: `supabase link --project-ref your-project-ref`
+3. Deploy the event queue function:
+   ```bash
+   supabase functions deploy process-event
+   ```
+
+### 3. Running n8n Locally via Docker Compose
+1. Open terminal in `microtrap-n8n-workflows/`.
+2. Start n8n:
+   ```bash
+   docker-compose up -d
+   ```
+3. Access n8n at `http://localhost:5678`. Set up your owner login.
+
+### 4. Importing Workflows
+1. In n8n, click **Workflows** -> **Import from File**.
+2. Select files `01-cleaning-reminders.json` through `08-error-handler.json`.
+3. Configure your Supabase Service Role credential in n8n (`httpHeaderAuth` with header `Authorization: Bearer <service_role_key>`).
+
+### 5. Environment Variables
+Ensure your Supabase project and n8n environment have:
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `N8N_SHARED_SECRET`

@@ -1,0 +1,77 @@
+{
+  "name": "01 - MicroTrap Cleaning Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        }
+      },
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://your-supabase-project.supabase.co/rest/v1/automation_events?processing_status=eq.pending&event_type=eq.cleaning_due&select=*",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "name": "Fetch Pending Cleaning Events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "supabase-service-role",
+          "name": "Supabase Service Role"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "subject": "MicroTrap Action Required: Collection Chamber Cleaning Due",
+        "email": "={{ $json.event_payload.user_email }}",
+        "text": "Your MicroTrap filter cleaning cycle threshold has been reached. Please empty your collection chamber and confirm in your MicroTrap app."
+      },
+      "name": "Send Cleaning Reminder Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [680, 300]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Pending Cleaning Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Pending Cleaning Events": {
+      "main": [
+        [
+          {
+            "node": "Send Cleaning Reminder Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

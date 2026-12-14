@@ -1,0 +1,20 @@
+{
+  "name": "06 - Waste Facility Handover",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "microtrap-facility-handover",
+        "options": {}
+      },
+      "name": "Webhook Handover",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    }
+  ],
+  "connections": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
