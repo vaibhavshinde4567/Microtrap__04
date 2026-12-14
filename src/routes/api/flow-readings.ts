@@ -12,7 +12,14 @@ export const Route = createFileRoute("/api/flow-readings")({
         try {
           const { getOrCreateUser, getRecentFlowReadingsForUser } = await import("@/db/readings");
           await getOrCreateUser(decoded.uid, decoded.email ?? "");
-          const readings = await getRecentFlowReadingsForUser(decoded.uid, 60);
+          const url = new URL(request.url);
+          const filterIdParam = url.searchParams.get("filterId");
+          const filterDbId = filterIdParam ? Number.parseInt(filterIdParam, 10) : null;
+          const readings = await getRecentFlowReadingsForUser(
+            decoded.uid,
+            60,
+            filterDbId && Number.isFinite(filterDbId) ? filterDbId : null,
+          );
           return Response.json(
             { readings, latest: readings.at(-1) ?? null },
             { status: 200, headers: { "Cache-Control": "no-store" } },
@@ -31,6 +38,7 @@ export const Route = createFileRoute("/api/flow-readings")({
         try {
           const body = (await request.json()) as {
             deviceId?: string;
+            filterDbId?: number;
             flow?: unknown;
             turbidity?: unknown;
             pressure?: unknown;
@@ -47,9 +55,33 @@ export const Route = createFileRoute("/api/flow-readings")({
             );
           }
 
+          let verifiedFilterDbId: number | undefined;
+          if (typeof body.filterDbId === "number" && Number.isFinite(body.filterDbId)) {
+            const [{ db }, { accountFilters }, { and, eq }] = await Promise.all([
+              import("@/db"),
+              import("@/db/schema"),
+              import("drizzle-orm"),
+            ]);
+            const [owned] = await db
+              .select()
+              .from(accountFilters)
+              .where(
+                and(
+                  eq(accountFilters.userId, decoded.userId),
+                  eq(accountFilters.filterId, body.filterDbId),
+                  eq(accountFilters.ownershipStatus, "active"),
+                ),
+              )
+              .limit(1);
+            if (owned) {
+              verifiedFilterDbId = body.filterDbId;
+            }
+          }
+
           const { insertFlowReadingForUser } = await import("@/db/readings");
           const inserted = await insertFlowReadingForUser(decoded.uid, decoded.email ?? "", {
             ...(typeof body.deviceId === "string" ? { deviceId: body.deviceId.slice(0, 64) } : {}),
+            ...(verifiedFilterDbId !== undefined ? { filterDbId: verifiedFilterDbId } : {}),
             flow: body.flow,
             ...(typeof body.turbidity === "number" && Number.isFinite(body.turbidity)
               ? { turbidity: body.turbidity }

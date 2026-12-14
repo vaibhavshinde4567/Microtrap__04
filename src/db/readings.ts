@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, count, desc, eq } from "drizzle-orm";
 import { db } from "./index.ts";
 import { flowReadings, users } from "./schema.ts";
 import {
@@ -9,18 +9,80 @@ import {
   type EspFlowSample,
   type FilterState,
 } from "../lib/esp32.ts";
+import { formatAccountCode, normalizeEmail } from "../lib/security.ts";
 
-export async function getOrCreateUser(uid: string, email: string) {
+export async function generateNextAccountCode(): Promise<string> {
+  const existing = await db.select({ total: count() }).from(users);
+  let seq = (existing[0]?.total ?? 0) + 1;
+  while (seq < 100000) {
+    const candidate = formatAccountCode(seq);
+    const clash = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.accountCode, candidate))
+      .limit(1);
+    if (clash.length === 0) return candidate;
+    seq += 1;
+  }
+  return formatAccountCode(Date.now() % 100000);
+}
+
+export async function getOrCreateUser(uid: string, email: string, markVerified = false) {
   try {
-    const result = await db
+    const normEmail = normalizeEmail(email);
+    const existingByUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+    if (existingByUid[0]) {
+      const u = existingByUid[0];
+      if (!u.accountCode || (markVerified && !u.emailVerified)) {
+        const accountCode = u.accountCode ?? (await generateNextAccountCode());
+        const updated = await db
+          .update(users)
+          .set({
+            email: normEmail || u.email,
+            accountCode,
+            ...(markVerified ? { emailVerified: true } : {}),
+          })
+          .where(eq(users.id, u.id))
+          .returning();
+        return updated[0]!;
+      }
+      return u;
+    }
+
+    // Check if an existing verified email account exists (Scenario A/C: link Firebase UID to existing email account without creating duplicate)
+    if (normEmail) {
+      const existingByEmail = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, normEmail))
+        .limit(1);
+      if (existingByEmail[0]) {
+        const u = existingByEmail[0];
+        const accountCode = u.accountCode ?? (await generateNextAccountCode());
+        const updated = await db
+          .update(users)
+          .set({
+            uid,
+            accountCode,
+            ...(markVerified ? { emailVerified: true } : {}),
+          })
+          .where(eq(users.id, u.id))
+          .returning();
+        return updated[0]!;
+      }
+    }
+
+    const accountCode = await generateNextAccountCode();
+    const inserted = await db
       .insert(users)
-      .values({ uid, email })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: { email },
+      .values({
+        uid,
+        email: normEmail,
+        accountCode,
+        emailVerified: markVerified,
       })
       .returning();
-    return result[0]!;
+    return inserted[0]!;
   } catch (error) {
     console.error("Database user upsert failed:", error);
     throw new Error("Database operation failed. Please try again later.", { cause: error });
@@ -30,8 +92,13 @@ export async function getOrCreateUser(uid: string, email: string) {
 export async function getRecentFlowReadingsForUser(
   uid: string,
   limit = 60,
+  filterDbId?: number | null,
 ): Promise<EspFlowSample[]> {
   try {
+    const condition = filterDbId
+      ? and(eq(users.uid, uid), eq(flowReadings.filterId, filterDbId))
+      : eq(users.uid, uid);
+
     const rows = await db
       .select({
         flow: flowReadings.flow,
@@ -46,7 +113,7 @@ export async function getRecentFlowReadingsForUser(
       })
       .from(flowReadings)
       .innerJoin(users, eq(flowReadings.userId, users.id))
-      .where(eq(users.uid, uid))
+      .where(condition)
       .orderBy(desc(flowReadings.recordedAt), desc(flowReadings.id))
       .limit(limit);
 
@@ -95,6 +162,7 @@ export async function insertFlowReadingForUser(
   email: string,
   sample: {
     deviceId?: string;
+    filterDbId?: number;
     flow: number;
     turbidity?: number;
     pressure?: number;
@@ -122,6 +190,7 @@ export async function insertFlowReadingForUser(
       .insert(flowReadings)
       .values({
         userId: user.id,
+        filterId: sample.filterDbId ?? null,
         deviceId: sample.deviceId ?? "esp32-01",
         flow: sample.flow,
         turbidity: sample.turbidity ?? null,

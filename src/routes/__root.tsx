@@ -13,8 +13,9 @@ import { MotionConfig } from "framer-motion";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { LanguageProvider } from "@/lib/i18n";
 import { TelemetryProvider } from "@/store/telemetry";
-import { Footer, Nav } from "@/components/Layout";
+import { AppFrame, Footer, Nav } from "@/components/Layout";
 import { Logo } from "@/components/common";
 
 function NotFoundComponent() {
@@ -31,7 +32,7 @@ function NotFoundComponent() {
           to="/"
           className="mt-6 inline-flex rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground"
         >
-          Back to dashboard
+          Back to home
         </Link>
       </div>
     </div>
@@ -80,16 +81,25 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "HydroFiber AI × Micro Trap" },
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      { title: "Micro Trap — Catch it. Track it. Reuse it." },
       {
         name: "description",
         content:
-          "Real-time microfibre capture and telemetry monitoring dashboard by Team Aqua Nova.",
+          "Smart washing machine microfibre filter app: monitor washes, rinse safely, and trace recovered fibres into recycled tiles.",
       },
-      { name: "author", content: "Aqua Nova" },
+      { name: "author", content: "Team Aqua Nova" },
       { name: "theme-color", content: "#0F766E" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
+      { name: "apple-mobile-web-app-title", content: "Micro Trap" },
       { property: "og:type", content: "website" },
+      { property: "og:title", content: "Micro Trap — Catch it. Track it. Reuse it." },
+      {
+        property: "og:description",
+        content:
+          "Smart washing machine microfibre filter monitor, cleaning assistant, and fibre recovery trace.",
+      },
       { name: "twitter:card", content: "summary_large_image" },
     ],
     links: [
@@ -100,6 +110,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Poppins:wght@600;700;800&family=JetBrains+Mono:wght@400;600&display=swap",
       },
       { rel: "stylesheet", href: appCss },
+      { rel: "manifest", href: "/manifest.webmanifest" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
     ],
   }),
@@ -125,18 +137,27 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <MotionConfig reducedMotion="user">
-        <TelemetryProvider>
-          <div className="flex min-h-screen flex-col">
-            <Nav />
-            <main className="flex-1">
-              <Outlet />
-            </main>
-            <Footer />
-          </div>
-        </TelemetryProvider>
+        <LanguageProvider>
+          <TelemetryProvider>
+            <AppFrame>
+              <Nav />
+              <main className="flex-1">
+                <Outlet />
+              </main>
+              <Footer />
+            </AppFrame>
+          </TelemetryProvider>
+        </LanguageProvider>
       </MotionConfig>
     </QueryClientProvider>
   );

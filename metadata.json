@@ -1,6 +1,6 @@
 {
   "name": "HydroFiber AI × Micro Trap",
   "description": "Intelligent microfibre capture, monitoring & reuse system by Team Aqua Nova.",
-  "requestFramePermissions": [],
-  "majorCapabilities": []
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
