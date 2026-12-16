@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Award,
+  Clock,
   GitBranch,
   History,
   LogIn,
@@ -42,6 +43,9 @@ export function HomeScreen() {
     alerts,
     rinseEstimate,
     fibreBank,
+    maintenance,
+    aiState,
+    syncState,
     setActiveScreen,
     setAuthModalOpen,
   } = useTelemetry();
@@ -66,6 +70,21 @@ export function HomeScreen() {
       setActiveScreen(statusInfo.nextActionScreen);
     }
   };
+
+  const selectedMaint =
+    maintenance.filters.find((f) => f.filterDbId === activeFilter?.id) ??
+    maintenance.filters[0] ??
+    null;
+  const collectionMon = selectedMaint?.collectionMonitoring;
+  const latestAi = aiState.latestCompleted ?? aiState.latestAttempt;
+  const syncLabel =
+    syncState.mode === "realtime"
+      ? "Supabase Realtime"
+      : syncState.mode === "polling"
+        ? "30s Fallback Polling"
+        : syncState.mode === "offline"
+          ? "Offline (Cached)"
+          : "Pending Configuration";
 
   return (
     <div className="space-y-6">
@@ -215,36 +234,165 @@ export function HomeScreen() {
         </div>
       </section>
 
+      {/* Synchronised Filter AI Prediction, Collection Monitoring & System Sync Status */}
+      {user && !demoMode && (
+        <section className="grid gap-3 lg:grid-cols-3">
+          <div className="rounded-2xl border bg-card p-4 shadow-soft space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                <Sparkles className="h-3.5 w-3.5 text-primary" />
+                AI Clogging Prediction
+              </span>
+              {latestAi?.createdAt && (
+                <span className="text-[11px] text-muted-foreground">
+                  {new Date(latestAi.createdAt).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              )}
+            </div>
+            {latestAi ? (
+              <>
+                <p className="text-sm font-semibold text-foreground">
+                  {(latestAi.cloggingCondition || latestAi.filterHealthStatus || latestAi.status)
+                    .replace(/_/g, " ")
+                    .replace(/\b\w/g, (m) => m.toUpperCase())}
+                  {typeof latestAi.flowRateDelta === "number"
+                    ? ` · Δ ${latestAi.flowRateDelta > 0 ? "+" : ""}${latestAi.flowRateDelta.toFixed(2)} L/min`
+                    : ""}
+                  {typeof latestAi.confidenceScore === "number"
+                    ? ` · ${latestAi.confidenceScore.toFixed(0)}% confidence`
+                    : ""}
+                </p>
+                <p className="text-xs text-muted-foreground line-clamp-2">{latestAi.summary}</p>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                No routine AI clogging prediction stored yet. Updates appear automatically when n8n
+                &amp; Gemini analyse incoming flow readings.
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-2xl border bg-card p-4 shadow-soft space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                <PackageCheck className="h-3.5 w-3.5 text-primary" />
+                Collection Monitoring
+              </span>
+              <span className="rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                {collectionMon?.accumulationCalibrated ? "Calibrated" : "Uncalibrated"}
+              </span>
+            </div>
+            {collectionMon?.accumulationCalibrated &&
+            typeof collectionMon.estimatedAccumulationGrams === "number" ? (
+              <p className="text-sm font-semibold text-foreground">
+                Estimated accumulation: {collectionMon.estimatedAccumulationGrams.toFixed(1)} g
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Accumulation estimation disabled until hardware accumulation rate &amp; reminder
+                threshold are calibrated.
+              </p>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              Cycle status:{" "}
+              {selectedMaint
+                ? `${selectedMaint.cyclesSinceChamberCleaning}/${selectedMaint.chamberCleaningThreshold} filter cleanings`
+                : "No filter selected"}
+              {maintenance.summary.latestCleaningDate
+                ? ` · Last record: ${new Date(maintenance.summary.latestCleaningDate).toLocaleDateString()}`
+                : ""}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border bg-card p-4 shadow-soft space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                <Clock className="h-3.5 w-3.5 text-primary" />
+                System &amp; Sync Status
+              </span>
+              <span className="rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] font-semibold text-foreground">
+                {syncLabel}
+              </span>
+            </div>
+            <p className="text-xs text-foreground">
+              ESP8266 device:{" "}
+              <span className="font-semibold">
+                {filterOnline ? "Connected (Live Telemetry)" : "Not connected / Idle"}
+              </span>
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {syncState.lastSyncedAt
+                ? `Last synced: ${new Date(syncState.lastSyncedAt).toLocaleTimeString()}`
+                : "Waiting for initial sync"}
+              {` · ${history.length} stored reading(s)`}
+            </p>
+          </div>
+        </section>
+      )}
+
       {/* MicroTrap Cleaning & Maintenance Section (Filter Cycles + Collection Chamber Alerts) */}
       <MaintenanceSection />
 
       {/* Quick navigation tiles to all Micro Trap modules */}
       <section className="space-y-3">
-        <h2 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">
-          All Tools & Screens
-        </h2>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">
+            Jump to Workspace Tools
+          </h2>
+          <span className="hidden text-xs text-muted-foreground sm:inline">
+            Or press <kbd className="font-mono font-semibold text-foreground">⌘K</kbd> anytime
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3">
           {(
             [
-              { id: "live", label: t("navLive"), desc: "Flow, NTU & kPa", icon: Activity },
-              { id: "history", label: t("navHistory"), desc: "Past wash trends", icon: History },
-              { id: "coach", label: t("navCoach"), desc: "Tag fabric & cycle", icon: Sparkles },
+              {
+                id: "live",
+                label: t("navLive"),
+                desc: filterOnline ? "Device online · Live stream" : "Flow, mesh load & brush",
+                icon: Activity,
+              },
+              {
+                id: "history",
+                label: t("navHistory"),
+                desc: "Past wash trends & AI",
+                icon: History,
+              },
+              { id: "coach", label: t("navCoach"), desc: "Tag fabric & Gemini AI", icon: Sparkles },
               {
                 id: "alerts",
                 label: t("navAlerts"),
-                desc: `${alerts.filter((a) => !a.resolved).length} active`,
+                desc: `${alerts.filter((a) => !a.resolved).length + maintenance.notifications.filter((n) => !n.isResolved).length} unresolved`,
                 icon: AlertTriangle,
               },
-              { id: "cleaning", label: t("navCleaning"), desc: "5 safe steps", icon: Wrench },
+              {
+                id: "cleaning",
+                label: t("navCleaning"),
+                desc: "5 safe steps & care",
+                icon: Wrench,
+              },
               {
                 id: "fibre_bank",
                 label: t("navFibreBank"),
-                desc: "Pouch QR & points",
+                desc: "Pouch QR & eco points",
                 icon: PackageCheck,
               },
-              { id: "trace", label: t("navTrace"), desc: "Collected to tile", icon: GitBranch },
-              { id: "impact", label: t("navImpact"), desc: "Share report card", icon: Award },
-              { id: "manager", label: t("navManager"), desc: "Multi-filter view", icon: QrCode },
+              {
+                id: "trace",
+                label: t("navTrace"),
+                desc: "Collected fibre to tile",
+                icon: GitBranch,
+              },
+              { id: "impact", label: t("navImpact"), desc: "Shareable report card", icon: Award },
+              {
+                id: "manager",
+                label: t("navManager"),
+                desc: "Multi-filter unit view",
+                icon: QrCode,
+              },
             ] as const
           ).map((card) => {
             const Icon = card.icon;
@@ -253,9 +401,12 @@ export function HomeScreen() {
                 key={card.id}
                 type="button"
                 onClick={() => setActiveScreen(card.id)}
-                className="flex min-h-[72px] flex-col items-start justify-between rounded-2xl border bg-card p-3.5 text-left transition hover:border-primary/60 hover:shadow-soft"
+                className="group flex min-h-[76px] flex-col items-start justify-between rounded-2xl border bg-card p-3.5 text-left transition hover:border-primary/60 hover:shadow-soft"
               >
-                <Icon className="h-4 w-4 text-primary" />
+                <div className="flex w-full items-center justify-between">
+                  <Icon className="h-4 w-4 text-primary" />
+                  <ArrowRight className="h-3.5 w-3.5 text-muted-foreground opacity-0 transition group-hover:translate-x-0.5 group-hover:opacity-100" />
+                </div>
                 <div className="mt-2">
                   <p className="text-sm font-semibold text-foreground">{card.label}</p>
                   <p className="text-[11px] text-muted-foreground">{card.desc}</p>

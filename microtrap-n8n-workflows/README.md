@@ -29,10 +29,18 @@ This package provides a zero-cost automation suite connecting the MicroTrap appl
 ### 4. Importing Workflows
 1. In n8n, click **Workflows** -> **Import from File**.
 2. Select files `01-cleaning-reminders.json` through `08-error-handler.json`.
-3. Configure your Supabase Service Role credential in n8n (`httpHeaderAuth` with header `Authorization: Bearer <service_role_key>`).
+3. Configure your Supabase Service Role credential in n8n (`httpHeaderAuth` with header `Authorization: Bearer <service_role_key>` and `apikey: <service_role_key>`).
+4. Workflow `01-cleaning-reminders.json` creates in-app notification rows in `user_data.in_app_notifications` (no email, SMTP, Brevo, or WhatsApp delivery).
+5. To push background AI clogging predictions or notifications from n8n into the MicroTrap backend, call `POST /api/webhooks/n8n` with header `x-n8n-shared-secret: <N8N_SHARED_SECRET>`.
 
 ### 5. Environment Variables
-Ensure your Supabase project and n8n environment have:
+Ensure your deployment environment has:
 - `SUPABASE_URL`
+- `SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY`
+- `VITE_SUPABASE_URL` (optional for client build-time config)
+- `VITE_SUPABASE_ANON_KEY` (optional for client build-time config; never put service role key in `VITE_*`)
+- `N8N_WEBHOOK_URL`
 - `N8N_SHARED_SECRET`
+- `GEMINI_API_KEY`
+

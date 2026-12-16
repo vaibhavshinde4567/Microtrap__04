@@ -4,12 +4,34 @@ export interface SupabaseIntegrationStatus {
   missingEnvVars: string[];
   schemas: string[];
   projectUrlHost: string | null;
+  realtimeEnabled: boolean;
+  serviceRoleConfigured: boolean;
+}
+
+export interface SupabasePublicConfig {
+  configured: boolean;
+  url: string | null;
+  anonKey: string | null;
+  realtimeTables: string[];
+}
+
+export function isServiceRoleJwt(token: string): boolean {
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const payloadJson = Buffer.from(parts[1]!, "base64url").toString("utf8");
+    const payload = JSON.parse(payloadJson) as { role?: string };
+    return payload.role === "service_role";
+  } catch {
+    return false;
+  }
 }
 
 export function getSupabaseStatus(): SupabaseIntegrationStatus {
-  const url = process.env["SUPABASE_URL"]?.trim() ?? "";
+  const url = process.env["SUPABASE_URL"]?.trim() || process.env["VITE_SUPABASE_URL"]?.trim() || "";
   const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ?? "";
-  const anonKey = process.env["SUPABASE_ANON_KEY"]?.trim() ?? "";
+  const anonKey =
+    process.env["SUPABASE_ANON_KEY"]?.trim() || process.env["VITE_SUPABASE_ANON_KEY"]?.trim() || "";
 
   const missingEnvVars: string[] = [];
   if (!url) missingEnvVars.push("SUPABASE_URL");
@@ -37,7 +59,130 @@ export function getSupabaseStatus(): SupabaseIntegrationStatus {
       "automation_data",
     ],
     projectUrlHost,
+    realtimeEnabled: Boolean(url && anonKey && !isServiceRoleJwt(anonKey)),
+    serviceRoleConfigured: Boolean(serviceKey),
   };
+}
+
+/**
+ * Returns ONLY public, client-safe Supabase credentials (URL + anon key).
+ * Never exposes SUPABASE_SERVICE_ROLE_KEY to the browser.
+ */
+export function getSupabasePublicConfig(): SupabasePublicConfig {
+  const url = process.env["SUPABASE_URL"]?.trim() || process.env["VITE_SUPABASE_URL"]?.trim() || "";
+  const anonKey =
+    process.env["SUPABASE_ANON_KEY"]?.trim() || process.env["VITE_SUPABASE_ANON_KEY"]?.trim() || "";
+
+  const safeAnon = anonKey && !isServiceRoleJwt(anonKey) ? anonKey : "";
+  const configured = Boolean(url && safeAnon);
+
+  return {
+    configured,
+    url: configured ? url : null,
+    anonKey: configured ? safeAnon : null,
+    realtimeTables: [
+      "flow_readings",
+      "filter_alerts",
+      "ai_analyses",
+      "in_app_notifications",
+      "filter_maintenance_status",
+      "cleaning_reminders",
+      "collection_batches",
+      "automation_events",
+    ],
+  };
+}
+
+export async function checkSupabaseRestConnectivity(): Promise<{
+  ok: boolean;
+  status: "connected" | "pending_configuration" | "error";
+  detail: string;
+}> {
+  const url = process.env["SUPABASE_URL"]?.trim() ?? "";
+  const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ?? "";
+
+  if (!url || !serviceKey) {
+    return {
+      ok: false,
+      status: "pending_configuration",
+      detail: "SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is not configured.",
+    };
+  }
+
+  try {
+    const res = await fetch(`${url.replace(/\/+$/, "")}/rest/v1/`, {
+      method: "GET",
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      },
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: "error",
+        detail: `Supabase REST returned HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      status: "connected",
+      detail: "Supabase REST API reachable.",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: "error",
+      detail: err instanceof Error ? err.message : "Failed to reach Supabase REST API",
+    };
+  }
+}
+
+export async function syncRecordToSupabaseRest(params: {
+  schema:
+    "shared_registry" | "user_data" | "manufacturer_data" | "government_data" | "automation_data";
+  table: string;
+  row: Record<string, unknown>;
+}): Promise<{ ok: boolean; status: string; error?: string }> {
+  const url = process.env["SUPABASE_URL"]?.trim();
+  const serviceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim();
+  if (!url || !serviceKey) {
+    return {
+      ok: false,
+      status: "pending_configuration",
+      error: "SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is not configured.",
+    };
+  }
+
+  try {
+    const endpoint = `${url.replace(/\/+$/, "")}/rest/v1/${encodeURIComponent(params.table)}`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        "Content-Profile": params.schema,
+        Prefer: "return=minimal,resolution=merge-duplicates",
+      },
+      body: JSON.stringify(params.row),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      return {
+        ok: false,
+        status: "failed",
+        error: `Supabase REST ${params.schema}.${params.table} HTTP ${res.status}: ${txt.slice(0, 160)}`,
+      };
+    }
+    return { ok: true, status: "synced" };
+  } catch (err) {
+    return {
+      ok: false,
+      status: "failed",
+      error: err instanceof Error ? err.message : "Supabase REST sync failed",
+    };
+  }
 }
 
 export async function pushAutomationEventToSupabase(params: {

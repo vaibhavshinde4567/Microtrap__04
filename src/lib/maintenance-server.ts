@@ -168,6 +168,9 @@ export async function ensureFilterMaintenanceStatus(filterDbId: number) {
   return fallback!;
 }
 
+export type InAppNotificationCategory =
+  "filter_clogging_warning" | "chamber_cleaning_reminder" | "microfibre_collection_reminder";
+
 export async function ensureUserNotificationPreferences(userId: number) {
   const existing = await db
     .select()
@@ -180,7 +183,7 @@ export async function ensureUserNotificationPreferences(userId: number) {
     .insert(notificationPreferences)
     .values({
       accountId: userId,
-      emailNotifications: true,
+      emailNotifications: false,
       pushNotifications: false,
       inDashboardNotifications: true,
       reminderPreferences: { defaultPostponeHours: 24, quietHoursEnabled: false },
@@ -198,6 +201,61 @@ export async function ensureUserNotificationPreferences(userId: number) {
   return fallback!;
 }
 
+export async function createInAppNotification(params: {
+  accountId: number;
+  filterId: number;
+  category: InAppNotificationCategory;
+  notificationType: string;
+  title: string;
+  message: string;
+  reminderDbId?: number | null;
+  reminderStage?: number;
+  reminderStatus?: string;
+  nextReminderAt?: Date | null;
+  deduplicateOpenType?: boolean;
+}) {
+  if (params.deduplicateOpenType) {
+    const existing = await db
+      .select()
+      .from(notificationDeliveries)
+      .where(
+        and(
+          eq(notificationDeliveries.accountId, params.accountId),
+          eq(notificationDeliveries.filterId, params.filterId),
+          eq(notificationDeliveries.notificationType, params.notificationType),
+          eq(notificationDeliveries.channel, "in_dashboard"),
+        ),
+      )
+      .orderBy(desc(notificationDeliveries.createdAt))
+      .limit(1);
+    const latest = existing[0];
+    if (latest && !latest.resolvedAt && latest.deliveryStatus !== "resolved") {
+      return latest;
+    }
+  }
+
+  const [inserted] = await db
+    .insert(notificationDeliveries)
+    .values({
+      accountId: params.accountId,
+      filterId: params.filterId,
+      reminderId: params.reminderDbId ?? null,
+      notificationType: params.notificationType,
+      notificationCategory: params.category,
+      channel: "in_dashboard",
+      recipient: `account:${params.accountId}`,
+      title: params.title,
+      message: params.message,
+      reminderStage: params.reminderStage ?? 1,
+      reminderStatus: params.reminderStatus ?? "pending",
+      deliveryStatus: "delivered",
+      nextReminderAt: params.nextReminderAt ?? null,
+    })
+    .returning();
+
+  return inserted ?? null;
+}
+
 async function dispatchStageDeliveries(params: {
   accountId: number;
   userEmail: string;
@@ -205,14 +263,18 @@ async function dispatchStageDeliveries(params: {
   reminderDbId: number;
   stage: 1 | 2 | 3 | 4;
   notificationType: string;
+  category?: InAppNotificationCategory;
   title: string;
   message: string;
   reminderStatus: string;
   nextReminderAt: Date | null;
 }) {
+  void params.userEmail;
   const prefs = await ensureUserNotificationPreferences(params.accountId);
+  const category: InAppNotificationCategory = params.category ?? "chamber_cleaning_reminder";
+
   const channels: Array<{
-    channel: "in_dashboard" | "email" | "push";
+    channel: "in_dashboard" | "push";
     enabled: boolean;
     recipient: string | null;
     deliveryStatus: string;
@@ -222,12 +284,6 @@ async function dispatchStageDeliveries(params: {
       enabled: prefs.inDashboardNotifications,
       recipient: `account:${params.accountId}`,
       deliveryStatus: "delivered",
-    },
-    {
-      channel: "email",
-      enabled: prefs.emailNotifications && Boolean(params.userEmail),
-      recipient: params.userEmail || null,
-      deliveryStatus: "queued_no_smtp_relay",
     },
     {
       channel: "push",
@@ -249,41 +305,23 @@ async function dispatchStageDeliveries(params: {
   const existingSet = new Set(existingDeliveries.map((d) => d.channel));
 
   const createdChannels: string[] = [];
-  const emailWebhook = process.env["EMAIL_WEBHOOK_URL"];
 
   for (const ch of channels) {
     if (!ch.enabled || existingSet.has(ch.channel)) continue;
-
-    let finalStatus = ch.deliveryStatus;
-    if (ch.channel === "email" && emailWebhook && ch.recipient) {
-      try {
-        const res = await fetch(emailWebhook, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            to: ch.recipient,
-            subject: params.title,
-            text: params.message,
-          }),
-        });
-        finalStatus = res.ok ? "delivered" : "delivery_failed";
-      } catch {
-        finalStatus = "delivery_failed";
-      }
-    }
 
     await db.insert(notificationDeliveries).values({
       accountId: params.accountId,
       filterId: params.filterId,
       reminderId: params.reminderDbId,
       notificationType: params.notificationType,
+      notificationCategory: category,
       channel: ch.channel,
       recipient: ch.recipient,
       title: params.title,
       message: params.message,
       reminderStage: params.stage,
       reminderStatus: params.reminderStatus,
-      deliveryStatus: finalStatus,
+      deliveryStatus: ch.deliveryStatus,
       nextReminderAt: params.nextReminderAt,
     });
     createdChannels.push(ch.channel);
@@ -696,17 +734,34 @@ export async function confirmChamberCleaningEvent(params: {
     return { chamberEvent: chamberEvent!, status: updatedStatus! };
   });
 
+  await db
+    .update(notificationDeliveries)
+    .set({
+      reminderStatus: "completed",
+      deliveryStatus: "resolved",
+      resolvedAt: confirmedAt,
+      readAt: confirmedAt,
+    })
+    .where(
+      and(
+        eq(notificationDeliveries.filterId, owned.id),
+        eq(notificationDeliveries.accountId, params.userId),
+      ),
+    );
+
   await db.insert(notificationDeliveries).values({
     accountId: params.userId,
     filterId: owned.id,
     notificationType: "chamber_cleaning_confirmed",
+    notificationCategory: "chamber_cleaning_reminder",
     channel: "in_dashboard",
     recipient: `account:${params.userId}`,
     title: `Chamber Cleaning Confirmed (${owned.filterId})`,
     message: `Collection chamber emptying recorded (${chamberRecordId}). Cycles since chamber cleaning reset to 0.`,
     reminderStage: 0,
     reminderStatus: "completed",
-    deliveryStatus: "delivered",
+    deliveryStatus: "resolved",
+    resolvedAt: confirmedAt,
   });
 
   let report: Awaited<ReturnType<typeof createAndStoreCleaningReport>> | null = null;
@@ -1213,6 +1268,18 @@ export async function getUserMaintenancePayload(
       lastFilterCleaning: st.lastFilterCleaning?.toISOString() ?? null,
       maintenanceStatus: evaluation.maintenanceStatus,
       evaluation,
+      collectionMonitoring: {
+        accumulationCalibrated: Boolean(st.accumulationCalibrated),
+        calibratedAccumulationRateGPerHour: st.calibratedAccumulationRateGPerHour ?? null,
+        collectionReminderThresholdGrams: st.collectionReminderThresholdGrams ?? null,
+        estimatedAccumulationGrams: null as number | null,
+        estimationStatus: st.accumulationCalibrated
+          ? "calibrated"
+          : ("uncalibrated_disabled" as const),
+        calibrationNote: st.accumulationCalibrated
+          ? "Hardware accumulation rate calibrated."
+          : "Microfibre accumulation estimation disabled — calibration rate & collection threshold not yet configured.",
+      },
       activeReminder: rem
         ? {
             id: rem.id,
@@ -1330,16 +1397,29 @@ export async function getUserMaintenancePayload(
       latestCleaningDate,
       pendingMaintenanceAlerts,
     },
-    notifications: deliveries.map((d) => ({
-      ...d,
-      filterCode: filterCodeMap.get(d.filterId) ?? `DEV-${d.filterId}`,
-      nextReminderAt: d.nextReminderAt?.toISOString() ?? null,
-      readAt: d.readAt?.toISOString() ?? null,
-      createdAt: d.createdAt.toISOString(),
-    })),
-    unreadCount: deliveries.filter((d) => d.channel === "in_dashboard" && !d.readAt).length,
+    notifications: deliveries
+      .filter((d) => d.channel !== "email")
+      .map((d) => ({
+        ...d,
+        filterCode: filterCodeMap.get(d.filterId) ?? `DEV-${d.filterId}`,
+        notificationCategory: d.notificationCategory ?? "chamber_cleaning_reminder",
+        isResolved: Boolean(
+          d.resolvedAt || d.reminderStatus === "completed" || d.deliveryStatus === "resolved",
+        ),
+        nextReminderAt: d.nextReminderAt?.toISOString() ?? null,
+        readAt: d.readAt?.toISOString() ?? null,
+        resolvedAt: d.resolvedAt?.toISOString() ?? null,
+        createdAt: d.createdAt.toISOString(),
+      })),
+    unreadCount: deliveries.filter(
+      (d) =>
+        d.channel === "in_dashboard" &&
+        !d.readAt &&
+        !d.resolvedAt &&
+        d.deliveryStatus !== "resolved",
+    ).length,
     preferences: {
-      emailNotifications: prefs.emailNotifications,
+      emailNotifications: false,
       pushNotifications: prefs.pushNotifications,
       inDashboardNotifications: prefs.inDashboardNotifications,
       reminderPreferences: prefs.reminderPreferences,

@@ -51,6 +51,20 @@ const ANALYSIS_JSON_SCHEMA = {
       description:
         "Explicit statement of missing fields, sensor gaps, or hardware prototype limits.",
     },
+    filterHealthStatus: {
+      type: "string",
+      description:
+        "One of: healthy, attention_required, clogged, cleaning_in_progress, insufficient_data.",
+    },
+    cloggingCondition: {
+      type: "string",
+      description: "One of: normal, moderate_buildup, high_clogging_risk, insufficient_data.",
+    },
+    confidenceScore: {
+      type: ["number", "null"],
+      description:
+        "Optional numeric confidence 0-100 ONLY if backed by repeated multi-sample evidence; otherwise null. Never invent a number.",
+    },
   },
   required: ["summary", "observations", "recommendations", "predictions", "dataQualityNotes"],
 } as const;
@@ -61,6 +75,53 @@ interface StructuredAiPayload {
   recommendations: string[];
   predictions: string[];
   dataQualityNotes: string;
+  filterHealthStatus?: string | null;
+  cloggingCondition?: string | null;
+  confidenceScore?: number | null;
+}
+
+export function computeFlowRateDelta(readings: Array<{ flow: number }>): number | null {
+  if (readings.length < 2) return null;
+  // readings are ordered newest -> oldest
+  const latest = readings[0]!.flow;
+  const baseline = readings[readings.length - 1]!.flow;
+  if (!Number.isFinite(latest) || !Number.isFinite(baseline)) return null;
+  return Number((latest - baseline).toFixed(2));
+}
+
+export function deriveFilterHealthFromReadings(
+  readings: Array<{ flow: number; filterLoad: number | null; brushActive: boolean }>,
+): { filterHealthStatus: string; cloggingCondition: string } {
+  if (readings.length < 3) {
+    return {
+      filterHealthStatus: "insufficient_data",
+      cloggingCondition: "insufficient_data",
+    };
+  }
+  const latest = readings[0]!;
+  const load = latest.filterLoad ?? 0;
+  if (latest.brushActive) {
+    return {
+      filterHealthStatus: "cleaning_in_progress",
+      cloggingCondition: load >= 75 ? "high_clogging_risk" : "moderate_buildup",
+    };
+  }
+  if (load > 75 || (latest.flow > 0 && latest.flow < 3.0)) {
+    return {
+      filterHealthStatus: "clogged",
+      cloggingCondition: "high_clogging_risk",
+    };
+  }
+  if (load >= 40) {
+    return {
+      filterHealthStatus: "attention_required",
+      cloggingCondition: "moderate_buildup",
+    };
+  }
+  return {
+    filterHealthStatus: "healthy",
+    cloggingCondition: "normal",
+  };
 }
 
 async function generateNextAnalysisCode(): Promise<string> {
@@ -120,6 +181,14 @@ async function callGeminiStructured(
       return { ok: false, error: "AI model returned malformed structured output." };
     }
 
+    const parsedConfidence =
+      typeof parsed.confidenceScore === "number" &&
+      Number.isFinite(parsed.confidenceScore) &&
+      parsed.confidenceScore >= 0 &&
+      parsed.confidenceScore <= 100
+        ? Number(parsed.confidenceScore.toFixed(1))
+        : null;
+
     return {
       ok: true,
       data: {
@@ -132,6 +201,15 @@ async function callGeminiStructured(
         dataQualityNotes: String(
           parsed.dataQualityNotes ?? "Generated strictly from stored database records.",
         ),
+        filterHealthStatus:
+          typeof parsed.filterHealthStatus === "string" && parsed.filterHealthStatus.trim()
+            ? parsed.filterHealthStatus.trim()
+            : null,
+        cloggingCondition:
+          typeof parsed.cloggingCondition === "string" && parsed.cloggingCondition.trim()
+            ? parsed.cloggingCondition.trim()
+            : null,
+        confidenceScore: parsedConfidence,
       },
     };
   } catch (err) {
@@ -199,6 +277,9 @@ export async function runScopedAiAnalysis(params: {
       filterDbId: params.filterDbId ?? null,
     };
 
+    const flowRateDelta = computeFlowRateDelta(readings);
+    const derivedHealth = deriveFilterHealthFromReadings(readings);
+
     if (readings.length < 3 || totalCleanings < 1) {
       const [saved] = await db
         .insert(aiAnalyses)
@@ -210,6 +291,10 @@ export async function runScopedAiAnalysis(params: {
           status: "insufficient_data",
           modelName: AI_MODEL_NAME,
           modelVersion: "interactions-v1",
+          filterHealthStatus: derivedHealth.filterHealthStatus,
+          cloggingCondition: derivedHealth.cloggingCondition,
+          flowRateDelta,
+          confidenceScore: null,
           observations: [],
           recommendations: [],
           predictions: [],
@@ -222,9 +307,10 @@ export async function runScopedAiAnalysis(params: {
     }
 
     const systemInstruction =
-      "You are the MicroTrap engineering diagnostic analyst. Analyze ONLY the real sensor readings and cleaning logs provided. Never fabricate readings, weights, or exact future dates without strong evidence. Note that the prototype uses ESP8266 + YF-S201 flow sensor (no turbidity sensor or solenoid valve).";
+      "You are the MicroTrap engineering diagnostic analyst. Analyze ONLY the real sensor readings and cleaning logs provided. Never fabricate readings, weights, confidence percentages, or exact future dates without strong evidence. Note that the prototype uses ESP8266 + YF-S201 flow sensor (no turbidity sensor or solenoid valve). Leave confidenceScore null unless explicitly justified by multi-sample data.";
 
     const promptData = {
+      flowRateDeltaLpm: flowRateDelta,
       readings: readings.slice(0, 30).map((r) => ({
         flowLpm: r.flow,
         filterLoadPercent: r.filterLoad,
@@ -246,7 +332,7 @@ export async function runScopedAiAnalysis(params: {
 
     const aiRes = await callGeminiStructured(
       systemInstruction,
-      `Analyze this personal MicroTrap unit dataset and return observations, maintenance recommendations, cautious predictions, and data quality notes:\n${JSON.stringify(promptData)}`,
+      `Analyze this personal MicroTrap unit dataset and return observations, maintenance recommendations, cautious predictions, filterHealthStatus, cloggingCondition, nullable confidenceScore, and data quality notes:\n${JSON.stringify(promptData)}`,
     );
 
     if (!aiRes.ok) {
@@ -260,6 +346,10 @@ export async function runScopedAiAnalysis(params: {
           status: "failed",
           modelName: AI_MODEL_NAME,
           modelVersion: "interactions-v1",
+          filterHealthStatus: derivedHealth.filterHealthStatus,
+          cloggingCondition: derivedHealth.cloggingCondition,
+          flowRateDelta,
+          confidenceScore: null,
           observations: [],
           recommendations: [],
           predictions: [],
@@ -282,6 +372,10 @@ export async function runScopedAiAnalysis(params: {
         status: "completed",
         modelName: AI_MODEL_NAME,
         modelVersion: "interactions-v1",
+        filterHealthStatus: aiRes.data.filterHealthStatus ?? derivedHealth.filterHealthStatus,
+        cloggingCondition: aiRes.data.cloggingCondition ?? derivedHealth.cloggingCondition,
+        flowRateDelta,
+        confidenceScore: aiRes.data.confidenceScore ?? null,
         observations: aiRes.data.observations,
         recommendations: aiRes.data.recommendations,
         predictions: aiRes.data.predictions,
@@ -577,16 +671,34 @@ export async function runScopedAiAnalysis(params: {
 export async function listScopedAiAnalyses(params: {
   scope: AiAnalysisScope;
   userId: number;
+  filterDbId?: number | null;
   organisationId?: number | null;
   governmentOrgId?: number | null;
 }) {
   if (params.scope === "user") {
-    return db
+    const cond = params.filterDbId
+      ? and(
+          eq(aiAnalyses.scope, "user"),
+          eq(aiAnalyses.accountId, params.userId),
+          eq(aiAnalyses.filterId, params.filterDbId),
+        )
+      : and(eq(aiAnalyses.scope, "user"), eq(aiAnalyses.accountId, params.userId));
+    const rows = await db
       .select()
       .from(aiAnalyses)
-      .where(and(eq(aiAnalyses.scope, "user"), eq(aiAnalyses.accountId, params.userId)))
+      .where(cond)
       .orderBy(desc(aiAnalyses.createdAt), desc(aiAnalyses.id))
       .limit(10);
+    // If filter-specific analyses are empty, fall back to user-wide analyses without failing
+    if (params.filterDbId && rows.length === 0) {
+      return db
+        .select()
+        .from(aiAnalyses)
+        .where(and(eq(aiAnalyses.scope, "user"), eq(aiAnalyses.accountId, params.userId)))
+        .orderBy(desc(aiAnalyses.createdAt), desc(aiAnalyses.id))
+        .limit(10);
+    }
+    return rows;
   }
   if (params.scope === "manufacturer" && params.organisationId) {
     return db

@@ -451,6 +451,9 @@ export const filterMaintenanceStatus = pgTable("filter_maintenance_status", {
   thresholdCalibratedFromTesting: boolean("threshold_calibrated_from_testing")
     .default(false)
     .notNull(),
+  accumulationCalibrated: boolean("accumulation_calibrated").default(false).notNull(),
+  calibratedAccumulationRateGPerHour: doublePrecision("calibrated_accumulation_rate_g_per_hour"),
+  collectionReminderThresholdGrams: doublePrecision("collection_reminder_threshold_grams"),
   reminderIntervalsHours: json("reminder_intervals_hours")
     .$type<{
       firstHours: number;
@@ -522,7 +525,10 @@ export const notificationDeliveries = pgTable(
       .notNull(),
     reminderId: integer("reminder_id").references(() => cleaningReminders.id),
     notificationType: text("notification_type").notNull(),
-    channel: text("channel").notNull(), // 'in_dashboard' | 'email' | 'push'
+    notificationCategory: text("notification_category")
+      .default("chamber_cleaning_reminder")
+      .notNull(), // 'filter_clogging_warning' | 'chamber_cleaning_reminder' | 'microfibre_collection_reminder'
+    channel: text("channel").notNull(), // 'in_dashboard' | 'push'
     recipient: text("recipient"),
     title: text("title").notNull(),
     message: text("message").notNull(),
@@ -531,6 +537,7 @@ export const notificationDeliveries = pgTable(
     deliveryStatus: text("delivery_status").default("delivered").notNull(),
     nextReminderAt: timestamp("next_reminder_at"),
     readAt: timestamp("read_at"),
+    resolvedAt: timestamp("resolved_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
@@ -738,6 +745,10 @@ export const aiAnalyses = pgTable(
     status: text("status").notNull(), // 'completed' | 'insufficient_data' | 'failed'
     modelName: text("model_name").notNull(),
     modelVersion: text("model_version").notNull(),
+    filterHealthStatus: text("filter_health_status"), // 'healthy' | 'attention_required' | 'clogged' | 'cleaning_in_progress' | 'insufficient_data' | null
+    cloggingCondition: text("clogging_condition"), // 'normal' | 'moderate_buildup' | 'high_clogging_risk' | 'insufficient_data' | null
+    flowRateDelta: doublePrecision("flow_rate_delta"),
+    confidenceScore: doublePrecision("confidence_score"), // null unless evidence-based numeric confidence exists
     observations: json("observations").$type<string[]>().default([]).notNull(),
     recommendations: json("recommendations").$type<string[]>().default([]).notNull(),
     predictions: json("predictions").$type<string[]>().default([]).notNull(),

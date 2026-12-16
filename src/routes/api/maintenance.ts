@@ -213,9 +213,7 @@ export const Route = createFileRoute("/api/maintenance")({
             await db
               .update(notificationPreferences)
               .set({
-                ...(typeof body["emailNotifications"] === "boolean"
-                  ? { emailNotifications: body["emailNotifications"] }
-                  : {}),
+                emailNotifications: false,
                 ...(typeof body["pushNotifications"] === "boolean"
                   ? { pushNotifications: body["pushNotifications"] }
                   : {}),
@@ -263,6 +261,30 @@ export const Route = createFileRoute("/api/maintenance")({
                   ),
                 );
             }
+            const payload = await getUserMaintenancePayload(decoded.userId);
+            return Response.json({ ok: true, maintenance: payload }, { status: 200 });
+          }
+
+          if (action === "resolve_notification") {
+            const deliveryId = Number(body["deliveryId"]);
+            if (!Number.isFinite(deliveryId) || deliveryId <= 0) {
+              return Response.json({ error: "Valid deliveryId is required." }, { status: 400 });
+            }
+            const now = new Date();
+            await db
+              .update(notificationDeliveries)
+              .set({
+                readAt: now,
+                resolvedAt: now,
+                reminderStatus: "completed",
+                deliveryStatus: "resolved",
+              })
+              .where(
+                and(
+                  eq(notificationDeliveries.id, deliveryId),
+                  eq(notificationDeliveries.accountId, decoded.userId),
+                ),
+              );
             const payload = await getUserMaintenancePayload(decoded.userId);
             return Response.json({ ok: true, maintenance: payload }, { status: 200 });
           }

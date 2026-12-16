@@ -357,6 +357,24 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
                 message: alert.message,
               });
               createdAlerts.push(alert.alertType);
+              if (
+                alert.alertType === "clogged" ||
+                alert.alertType === "clean_soon" ||
+                alert.alertType === "sudden_flow_drop"
+              ) {
+                const { createInAppNotification } = await import("@/lib/maintenance-server");
+                void createInAppNotification({
+                  accountId: unit.userId,
+                  filterId: unit.id,
+                  category: "filter_clogging_warning",
+                  notificationType: alert.alertType,
+                  title: alert.title,
+                  message: alert.message,
+                  reminderStage: alert.severity === "critical" ? 3 : 1,
+                  reminderStatus: "pending",
+                  deduplicateOpenType: true,
+                }).catch(() => {});
+              }
             }
           }
 

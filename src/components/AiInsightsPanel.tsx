@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, RefreshCw, Sparkles } from "lucide-react";
 import { authFetch } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
+import { useTelemetry } from "@/store/telemetry";
 
 export interface StoredAiAnalysis {
   id: number;
@@ -10,6 +11,10 @@ export interface StoredAiAnalysis {
   status: "completed" | "insufficient_data" | "failed" | string;
   modelName: string;
   modelVersion: string;
+  filterHealthStatus?: string | null;
+  cloggingCondition?: string | null;
+  flowRateDelta?: number | null;
+  confidenceScore?: number | null;
   observations: string[];
   recommendations: string[];
   predictions: string[];
@@ -31,6 +36,11 @@ interface AiAnalyzeResponse {
   error?: string;
 }
 
+function formatStatusLabel(value?: string | null): string {
+  if (!value) return "Unavailable";
+  return value.replace(/_/g, " ").replace(/\b\w/g, (m) => m.toUpperCase());
+}
+
 export function AiInsightsPanel({
   scope,
   filterDbId,
@@ -42,44 +52,59 @@ export function AiInsightsPanel({
   title?: string;
   subtitle?: string;
 }) {
-  const [loading, setLoading] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
-  const [modelName, setModelName] = useState<string>("gemini-4-hydrogen");
-  const [latestAttempt, setLatestAttempt] = useState<StoredAiAnalysis | null>(null);
-  const [latestCompleted, setLatestCompleted] = useState<StoredAiAnalysis | null>(null);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const { aiState, syncState } = useTelemetry();
+  const useSharedUserSync = scope === "user";
+
+  const [localLoading, setLocalLoading] = useState(false);
+  const [localRunning, setLocalRunning] = useState(false);
+  const [localGeminiConfigured, setLocalGeminiConfigured] = useState<boolean | null>(null);
+  const [localModelName, setLocalModelName] = useState<string>("gemini-4-hydrogen");
+  const [localLatestAttempt, setLocalLatestAttempt] = useState<StoredAiAnalysis | null>(null);
+  const [localLatestCompleted, setLocalLatestCompleted] = useState<StoredAiAnalysis | null>(null);
+  const [localAnalyses, setLocalAnalyses] = useState<StoredAiAnalysis[]>([]);
+  const [localErrorBanner, setLocalErrorBanner] = useState<string | null>(null);
 
   const loadHistory = useCallback(async () => {
-    setLoading(true);
+    if (useSharedUserSync) {
+      await aiState.refresh();
+      return;
+    }
+    setLocalLoading(true);
     try {
       const res = await authFetch(`/api/ai/analyze?scope=${scope}`, { cache: "no-store" });
       const data = (await res.json()) as AiAnalyzeResponse;
       if (typeof data.geminiConfigured === "boolean") {
-        setGeminiConfigured(data.geminiConfigured);
+        setLocalGeminiConfigured(data.geminiConfigured);
       }
-      if (data.modelName) setModelName(data.modelName);
-      if (data.latestAttempt !== undefined) setLatestAttempt(data.latestAttempt ?? null);
-      if (data.latestCompleted !== undefined) setLatestCompleted(data.latestCompleted ?? null);
+      if (data.modelName) setLocalModelName(data.modelName);
+      if (Array.isArray(data.analyses)) setLocalAnalyses(data.analyses);
+      if (data.latestAttempt !== undefined) setLocalLatestAttempt(data.latestAttempt ?? null);
+      if (data.latestCompleted !== undefined) setLocalLatestCompleted(data.latestCompleted ?? null);
       if (!res.ok && data.error) {
-        setErrorBanner(data.error);
+        setLocalErrorBanner(data.error);
       } else {
-        setErrorBanner(null);
+        setLocalErrorBanner(null);
       }
     } catch {
-      setErrorBanner("Unable to reach AI analysis endpoint.");
+      setLocalErrorBanner("Unable to reach AI analysis endpoint.");
     } finally {
-      setLoading(false);
+      setLocalLoading(false);
     }
-  }, [scope]);
+  }, [useSharedUserSync, scope, aiState]);
 
   useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
+    if (!useSharedUserSync) {
+      void loadHistory();
+    }
+  }, [useSharedUserSync, loadHistory, syncState.lastSyncedAt]);
 
   const triggerAnalysis = async () => {
-    setRunning(true);
-    setErrorBanner(null);
+    if (useSharedUserSync) {
+      await aiState.runNow();
+      return;
+    }
+    setLocalRunning(true);
+    setLocalErrorBanner(null);
     try {
       const res = await authFetch("/api/ai/analyze", {
         method: "POST",
@@ -89,17 +114,27 @@ export function AiInsightsPanel({
         }),
       });
       const data = (await res.json()) as AiAnalyzeResponse;
-      if (data.analysis) setLatestAttempt(data.analysis);
-      if (data.latestCompleted !== undefined) setLatestCompleted(data.latestCompleted ?? null);
+      if (data.analysis) setLocalLatestAttempt(data.analysis);
+      if (data.latestCompleted !== undefined) setLocalLatestCompleted(data.latestCompleted ?? null);
+      if (Array.isArray(data.analyses)) setLocalAnalyses(data.analyses);
       if (!res.ok) {
-        setErrorBanner(data.error ?? "Gemini AI analysis failed.");
+        setLocalErrorBanner(data.error ?? "Gemini AI analysis failed.");
       }
     } catch {
-      setErrorBanner("Network error running AI analysis.");
+      setLocalErrorBanner("Network error running AI analysis.");
     } finally {
-      setRunning(false);
+      setLocalRunning(false);
     }
   };
+
+  const loading = useSharedUserSync ? aiState.loading : localLoading;
+  const running = useSharedUserSync ? aiState.running : localRunning;
+  const geminiConfigured = useSharedUserSync ? aiState.geminiConfigured : localGeminiConfigured;
+  const modelName = useSharedUserSync ? aiState.modelName : localModelName;
+  const latestAttempt = useSharedUserSync ? aiState.latestAttempt : localLatestAttempt;
+  const latestCompleted = useSharedUserSync ? aiState.latestCompleted : localLatestCompleted;
+  const analyses = useSharedUserSync ? aiState.analyses : localAnalyses;
+  const errorBanner = useSharedUserSync ? aiState.error : localErrorBanner;
 
   const heading =
     title ??
@@ -115,7 +150,7 @@ export function AiInsightsPanel({
       ? "Analyzes fleet telemetry, maintenance cycles, and batch verification records without exposing personal user identities."
       : scope === "government"
         ? "Analyzes non-PII regional recovery totals, cleaning PDFs, and opted-in manufacturer batches."
-        : "Analyzes your real YF-S201 flow readings and cleaning logs via Gemini. Never fabricates missing readings.");
+        : "Automatically displays stored Gemini clogging predictions from Supabase & n8n, plus on-demand analysis of real YF-S201 readings.");
 
   const displayedAnalysis =
     latestCompleted ?? (latestAttempt?.status === "completed" ? latestAttempt : null);
@@ -174,8 +209,8 @@ export function AiInsightsPanel({
 
       {!latestAttempt && !loading && (
         <div className="rounded-2xl border border-dashed bg-muted/20 p-4 text-xs text-muted-foreground">
-          No AI analysis stored yet for this portal. Click &ldquo;Run AI Analysis&rdquo; to evaluate
-          your real sensor readings and cleaning history.
+          No AI analysis stored yet for this portal. Background n8n predictions or manual &ldquo;Run
+          AI Analysis&rdquo; results appear here automatically.
         </div>
       )}
 
@@ -188,6 +223,47 @@ export function AiInsightsPanel({
             </span>
             <span>{new Date(displayedAnalysis.createdAt).toLocaleString()}</span>
           </div>
+
+          {(displayedAnalysis.filterHealthStatus ||
+            displayedAnalysis.cloggingCondition ||
+            displayedAnalysis.flowRateDelta !== undefined ||
+            typeof displayedAnalysis.confidenceScore === "number") && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-[11px]">
+              {displayedAnalysis.filterHealthStatus && (
+                <div className="rounded-xl border bg-card/70 px-2.5 py-2">
+                  <p className="text-muted-foreground">Filter Health</p>
+                  <p className="font-semibold text-foreground">
+                    {formatStatusLabel(displayedAnalysis.filterHealthStatus)}
+                  </p>
+                </div>
+              )}
+              {displayedAnalysis.cloggingCondition && (
+                <div className="rounded-xl border bg-card/70 px-2.5 py-2">
+                  <p className="text-muted-foreground">Clogging Condition</p>
+                  <p className="font-semibold text-foreground">
+                    {formatStatusLabel(displayedAnalysis.cloggingCondition)}
+                  </p>
+                </div>
+              )}
+              {typeof displayedAnalysis.flowRateDelta === "number" && (
+                <div className="rounded-xl border bg-card/70 px-2.5 py-2">
+                  <p className="text-muted-foreground">Flow-Rate Delta</p>
+                  <p className="font-mono font-semibold text-foreground">
+                    {displayedAnalysis.flowRateDelta > 0 ? "+" : ""}
+                    {displayedAnalysis.flowRateDelta.toFixed(2)} L/min
+                  </p>
+                </div>
+              )}
+              {typeof displayedAnalysis.confidenceScore === "number" && (
+                <div className="rounded-xl border bg-card/70 px-2.5 py-2">
+                  <p className="text-muted-foreground">Confidence</p>
+                  <p className="font-mono font-semibold text-foreground">
+                    {displayedAnalysis.confidenceScore.toFixed(0)}%
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
 
           {displayedAnalysis.summary && (
             <p className="text-sm font-medium text-foreground">{displayedAnalysis.summary}</p>
@@ -237,6 +313,32 @@ export function AiInsightsPanel({
               Data basis: {displayedAnalysis.dataQualityNotes}
             </p>
           )}
+        </div>
+      )}
+
+      {analyses.length > 1 && (
+        <div className="space-y-1.5 border-t pt-3">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+            Recent Analysis History ({analyses.length})
+          </p>
+          <div className="space-y-1.5 max-h-36 overflow-y-auto">
+            {analyses.slice(0, 5).map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-background/50 px-3 py-1.5 text-[11px]"
+              >
+                <span className="font-mono font-semibold text-foreground">
+                  {item.analysisCode} · {formatStatusLabel(item.status)}
+                </span>
+                <span className="text-muted-foreground">
+                  {item.filterHealthStatus
+                    ? `${formatStatusLabel(item.filterHealthStatus)} · `
+                    : ""}
+                  {new Date(item.createdAt).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </section>

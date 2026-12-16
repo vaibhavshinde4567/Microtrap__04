@@ -152,6 +152,30 @@ export const Route = createFileRoute("/api/fibre-bank")({
               })
               .returning();
 
+            // Resolve any open microfibre collection reminder notifications for this account
+            try {
+              const { notificationDeliveries } = await import("@/db/schema");
+              const { and } = await import("drizzle-orm");
+              await db
+                .update(notificationDeliveries)
+                .set({
+                  resolvedAt: new Date(),
+                  deliveryStatus: "resolved",
+                  reminderStatus: "completed",
+                })
+                .where(
+                  and(
+                    eq(notificationDeliveries.accountId, decoded.userId),
+                    eq(
+                      notificationDeliveries.notificationCategory,
+                      "microfibre_collection_reminder",
+                    ),
+                  ),
+                );
+            } catch {
+              // ignore non-critical notification update
+            }
+
             return Response.json(
               {
                 ok: true,

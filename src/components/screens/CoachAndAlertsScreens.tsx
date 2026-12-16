@@ -228,12 +228,20 @@ const ALERT_TYPE_LABELS: Record<string, string> = {
   device_offline: "Device Offline",
 };
 
+const NOTIFICATION_CATEGORY_LABEL: Record<string, string> = {
+  filter_clogging_warning: "Filter clogging warning",
+  chamber_cleaning_reminder: "Collection chamber cleaning reminder",
+  microfibre_collection_reminder: "Microfibre collection reminder",
+};
+
 export function AlertsScreen() {
   const {
     alerts,
     maintenance,
+    automationEvents,
     acknowledgeAlert,
     resolveAlert,
+    resolveInAppNotification,
     confirmChamberCleaning,
     postponeChamberReminder,
     dismissChamberReminder,
@@ -246,20 +254,21 @@ export function AlertsScreen() {
   } | null>(null);
 
   const dueFilters = maintenance.filters.filter((f) => f.evaluation.isThresholdReached);
+  const inAppNotifications = maintenance.notifications.filter((n) => n.channel === "in_dashboard");
 
   return (
     <div className="space-y-5">
       <section className="rounded-3xl border bg-card p-5 shadow-soft">
         <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          Screen 5 · Filter health & connectivity
+          Screen 5 · Filter health, in-app notifications &amp; connectivity
         </p>
         <h1 className="mt-1 flex items-center gap-2 text-2xl font-bold">
           <AlertTriangle className="h-5 w-5 text-warn" />
-          Alerts & Notifications
+          Alerts &amp; In-App Notifications
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Tracks chamber maintenance reminders, clean soon, clogged mesh, sudden flow drops, sensor
-          faults, and offline controllers.
+          Tracks filter clogging warnings, collection chamber cleaning reminders, microfibre
+          collection reminders, and device alerts.
         </p>
       </section>
 
@@ -334,7 +343,65 @@ export function AlertsScreen() {
         );
       })}
 
-      {alerts.length === 0 && dueFilters.length === 0 ? (
+      {/* Categorised In-App Notifications */}
+      {inAppNotifications.length > 0 && (
+        <section className="rounded-2xl border bg-card p-4 shadow-soft space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+            In-App Notifications ({inAppNotifications.filter((n) => !n.isResolved).length}{" "}
+            unresolved)
+          </h2>
+          <div className="space-y-2">
+            {inAppNotifications.slice(0, 15).map((n) => {
+              const resolved = Boolean(
+                n.isResolved || n.resolvedAt || n.deliveryStatus === "resolved",
+              );
+              const categoryLabel =
+                NOTIFICATION_CATEGORY_LABEL[n.notificationCategory ?? ""] ??
+                "Collection chamber cleaning reminder";
+              return (
+                <div
+                  key={n.id}
+                  className={`rounded-xl border p-3 text-xs flex flex-wrap items-start justify-between gap-2 ${
+                    resolved ? "opacity-65 bg-background/40" : "bg-muted/30 border-primary/40"
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold text-primary">{n.filterCode}</span>
+                      <span className="rounded border bg-background px-1.5 py-0.5 text-[10px] font-semibold">
+                        {categoryLabel}
+                      </span>
+                      <span className="text-[10px] font-semibold uppercase text-muted-foreground">
+                        {resolved ? "Resolved" : "Unresolved"}
+                      </span>
+                    </div>
+                    <p className="font-semibold text-foreground">{n.title}</p>
+                    <p className="text-muted-foreground">{n.message}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Created: {new Date(n.createdAt).toLocaleString()}
+                    </p>
+                  </div>
+                  {!resolved && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => void resolveInAppNotification(n.id)}
+                      >
+                        Mark Resolved
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {alerts.length === 0 && dueFilters.length === 0 && inAppNotifications.length === 0 ? (
         <div className="rounded-2xl border bg-card p-8 text-center shadow-soft">
           <CheckCircle2 className="mx-auto h-10 w-10 text-leaf" />
           <p className="mt-3 text-base font-bold text-foreground">All clear — no active alerts</p>
@@ -413,6 +480,33 @@ export function AlertsScreen() {
             </div>
           ))}
         </div>
+      )}
+
+      {automationEvents.length > 0 && (
+        <section className="rounded-2xl border bg-card p-4 shadow-soft space-y-2">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+            Recent Authorised Automation Events ({automationEvents.length})
+          </h2>
+          <div className="space-y-1.5 max-h-48 overflow-y-auto text-xs">
+            {automationEvents.slice(0, 10).map((evt) => (
+              <div
+                key={evt.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/20 px-3 py-2"
+              >
+                <div>
+                  <span className="font-mono font-semibold text-foreground">{evt.eventCode}</span>{" "}
+                  <span className="text-muted-foreground">· {evt.eventType}</span>
+                  {evt.errorMessage && (
+                    <p className="text-[11px] text-critical">{evt.errorMessage}</p>
+                  )}
+                </div>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {evt.processingStatus} · {new Date(evt.createdAt).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {modalTarget && (

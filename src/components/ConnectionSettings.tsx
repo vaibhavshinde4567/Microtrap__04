@@ -64,7 +64,7 @@ export function StatusBadge() {
 }
 
 export function ConnectionSettings() {
-  const { settings, setSettings, status, lastError } = useTelemetry();
+  const { settings, setSettings, status, lastError, syncState } = useTelemetry();
   const [draft, setDraft] = useState(settings);
   return (
     <Sheet onOpenChange={(o) => o && setDraft(settings)}>
@@ -77,7 +77,8 @@ export function ConnectionSettings() {
         <SheetHeader>
           <SheetTitle>Device connection</SheetTitle>
           <SheetDescription>
-            Connect to real-time ESP32 flow sensor readings via Cloud Sync or direct ESP32 polling.
+            Connect to real-time ESP8266/ESP32 flow sensor readings via Cloud Sync or direct device
+            polling.
           </SheetDescription>
         </SheetHeader>
         <div className="space-y-5 px-4 pb-8">
@@ -104,11 +105,21 @@ export function ConnectionSettings() {
           </div>
 
           {draft.mode === "cloudsql" && (
-            <div className="space-y-2 rounded-xl border bg-muted/40 p-3 text-xs text-muted-foreground">
-              <p className="font-semibold text-foreground">Cloud Flow Sensor Feed</p>
+            <div className="space-y-1.5 rounded-xl border bg-muted/40 p-3 text-xs text-muted-foreground">
+              <p className="font-semibold text-foreground">Supabase Realtime &amp; Cloud Sync</p>
               <p>
-                Polls your authenticated real-time flow sensor stream at{" "}
-                <code>/api/flow-readings</code> every 5 seconds.
+                Transport:{" "}
+                <strong className="text-foreground">
+                  {syncState.realtimeSubscribed
+                    ? "Supabase Realtime (Subscribed)"
+                    : "30s Fallback Polling"}
+                </strong>
+              </p>
+              {syncState.lastSyncedAt && (
+                <p>Last updated: {new Date(syncState.lastSyncedAt).toLocaleTimeString()}</p>
+              )}
+              <p>
+                Flow readings also refresh via <code>/api/flow-readings</code>.
               </p>
             </div>
           )}

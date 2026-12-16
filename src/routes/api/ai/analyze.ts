@@ -75,9 +75,16 @@ export const Route = createFileRoute("/api/ai/analyze")({
             governmentOrgId = gov.organisation.id;
           }
 
+          const filterParam = url.searchParams.get("filterId");
+          const filterDbId =
+            scope === "user" && filterParam && Number.isFinite(Number(filterParam))
+              ? Number(filterParam)
+              : null;
+
           const analyses = await listScopedAiAnalyses({
             scope,
             userId: decoded.userId,
+            filterDbId,
             organisationId,
             governmentOrgId,
           });

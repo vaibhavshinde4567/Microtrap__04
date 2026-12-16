@@ -1,13 +1,7 @@
-import { useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
-  Activity,
-  AlertTriangle,
-  Award,
-  Building2,
   Droplets,
-  GitBranch,
-  History,
   Home,
   LayoutGrid,
   LogIn,
@@ -16,7 +10,6 @@ import {
   PackageCheck,
   Play,
   Sparkles,
-  Wrench,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -27,31 +20,15 @@ import { LanguageSelector, OfflineBanner, PWAInstallButton, ThemeToggle } from "
 import { Button } from "@/components/ui/button";
 import { useTelemetry } from "@/store/telemetry";
 import { useAppLocale } from "@/lib/i18n";
-import type { AppScreenId } from "@/lib/microtrap-logic";
+import { APP_FEATURES, FEATURE_GROUPS } from "@/lib/navigation";
 import { shouldShowMainDashboardFooter, shouldShowMobileBottomNav } from "@/lib/layout-visibility";
 
-export interface ScreenNavItem {
-  id: AppScreenId;
-  labelKey: string;
-  icon: ComponentType<{ className?: string }>;
-  managerOnly?: boolean;
-}
-
-export const SCREEN_NAV_ITEMS: ScreenNavItem[] = [
-  { id: "home", labelKey: "navHome", icon: Home },
-  { id: "live", labelKey: "navLive", icon: Activity },
-  { id: "history", labelKey: "navHistory", icon: History },
-  { id: "coach", labelKey: "navCoach", icon: Sparkles },
-  { id: "alerts", labelKey: "navAlerts", icon: AlertTriangle },
-  { id: "cleaning", labelKey: "navCleaning", icon: Wrench },
-  { id: "fibre_bank", labelKey: "navFibreBank", icon: PackageCheck },
-  { id: "trace", labelKey: "navTrace", icon: GitBranch },
-  { id: "impact", labelKey: "navImpact", icon: Award },
-  { id: "manager", labelKey: "navManager", icon: Building2 },
-];
+const TEAM_MEMBERS = ["Noor Afshar", "Vaibhav Vijaykumar Shinde", "Madeeha Yamen"];
+const PRIMARY_MOBILE_TABS = new Set(["home", "live", "coach", "fibre_bank"]);
 
 export function Nav() {
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [utilityMenuOpen, setUtilityMenuOpen] = useState(false);
+  const [featureSheetOpen, setFeatureSheetOpen] = useState(false);
   const {
     user,
     accountProfile,
@@ -64,11 +41,35 @@ export function Nav() {
     demoMode,
     setDemoMode,
     alerts,
+    maintenance,
     lastSavedAt,
   } = useTelemetry();
   const { t } = useAppLocale();
 
-  const openAlertsCount = alerts.filter((a) => !a.resolved).length;
+  const openAlertsCount =
+    alerts.filter((a) => !a.resolved).length +
+    maintenance.notifications.filter((n) => !n.isResolved).length;
+
+  const isSecondaryScreenActive = activePortal === "user" && !PRIMARY_MOBILE_TABS.has(activeScreen);
+
+  // Close drawers cleanly on Escape
+  useEffect(() => {
+    if (!featureSheetOpen && !utilityMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFeatureSheetOpen(false);
+        setUtilityMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [featureSheetOpen, utilityMenuOpen]);
+
+  const showMobileNav = shouldShowMobileBottomNav({
+    demoMode,
+    hasUser: Boolean(user),
+    role: accountProfile?.role ?? user?.role,
+  });
 
   return (
     <>
@@ -83,7 +84,8 @@ export function Nav() {
             to="/"
             className="flex shrink-0 items-center gap-2"
             onClick={() => {
-              setMoreOpen(false);
+              setUtilityMenuOpen(false);
+              setFeatureSheetOpen(false);
               if (user?.role === "manufacturer") {
                 setActivePortal("manufacturer");
               } else if (user?.role === "government") {
@@ -160,12 +162,15 @@ export function Nav() {
             <Button
               variant="ghost"
               size="icon"
-              className="min-h-[44px] min-w-[44px] lg:hidden"
-              aria-label={moreOpen ? "Close menu" : "Open menu"}
-              aria-expanded={moreOpen}
-              onClick={() => setMoreOpen(!moreOpen)}
+              className="min-h-[44px] min-w-[44px] sm:hidden"
+              aria-label={utilityMenuOpen ? "Close menu" : "Open menu"}
+              aria-expanded={utilityMenuOpen}
+              onClick={() => {
+                setFeatureSheetOpen(false);
+                setUtilityMenuOpen((v) => !v);
+              }}
             >
-              {moreOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              {utilityMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </Button>
           </div>
         </nav>
@@ -177,17 +182,18 @@ export function Nav() {
           </div>
         )}
 
-        {/* Mobile Drawer */}
+        {/* Mobile Utility Settings Dropdown (QR, Install, Language, Theme) */}
         <AnimatePresence>
-          {moreOpen && (
+          {utilityMenuOpen && (
             <motion.div
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: "auto", opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              className="overflow-hidden border-t bg-card lg:hidden"
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="overflow-hidden border-t bg-card sm:hidden"
             >
               <div className="space-y-3 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 sm:hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <QrFilterManager />
                     <PWAInstallButton />
@@ -197,35 +203,6 @@ export function Nav() {
                     <ThemeToggle />
                   </div>
                 </div>
-                {(user || demoMode) &&
-                  accountProfile?.role !== "manufacturer" &&
-                  accountProfile?.role !== "government" && (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {SCREEN_NAV_ITEMS.map((item) => {
-                        const Icon = item.icon;
-                        const active = activePortal === "user" && activeScreen === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setActivePortal("user");
-                              setActiveScreen(item.id);
-                              setMoreOpen(false);
-                            }}
-                            className={`flex min-h-[44px] items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold transition ${
-                              active
-                                ? "bg-primary text-primary-foreground"
-                                : "bg-muted/50 text-foreground"
-                            }`}
-                          >
-                            <Icon className="h-4 w-4 shrink-0" />
-                            <span className="truncate">{t(item.labelKey)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
                 {accountProfile?.accountCode && (
                   <div className="flex items-center justify-between border-t pt-2 text-xs text-muted-foreground">
                     <span>Verified ID: {accountProfile.accountCode}</span>
@@ -238,12 +215,102 @@ export function Nav() {
         </AnimatePresence>
       </header>
 
+      {/* Thumb-Reachable Bottom Feature Sheet on Mobile */}
+      <AnimatePresence>
+        {showMobileNav && featureSheetOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14 }}
+              className="fixed inset-0 z-30 bg-black/40 backdrop-blur-[2px] lg:hidden"
+              onClick={() => setFeatureSheetOpen(false)}
+              aria-hidden="true"
+            />
+            <motion.div
+              initial={{ opacity: 0, y: 24 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 20 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              role="dialog"
+              aria-label="All MicroTrap features"
+              className="fixed inset-x-0 bottom-16 z-40 max-h-[72vh] overflow-y-auto rounded-t-3xl border-t bg-card p-4 shadow-soft lg:hidden"
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <div>
+                  <p className="font-display text-sm font-bold text-foreground">
+                    Switch App Feature
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Jump directly to any MicroTrap workspace tool
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFeatureSheetOpen(false)}
+                  aria-label="Close features drawer"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border bg-muted/40 text-muted-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-4 pb-2">
+                {FEATURE_GROUPS.map((group) => {
+                  const items = APP_FEATURES.filter((f) => f.group === group.id);
+                  return (
+                    <div key={group.id} className="space-y-1.5">
+                      <p className="px-1 text-[11px] font-semibold tracking-wide text-muted-foreground">
+                        {group.label}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {items.map((item) => {
+                          const Icon = item.icon;
+                          const active = activePortal === "user" && activeScreen === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setActivePortal("user");
+                                setActiveScreen(item.id);
+                                setFeatureSheetOpen(false);
+                              }}
+                              className={`flex min-h-[48px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                                active
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "bg-muted/30 text-foreground hover:bg-muted/60"
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <Icon className="h-4 w-4 shrink-0" />
+                                <span className="truncate">{t(item.labelKey)}</span>
+                              </span>
+                              {item.id === "alerts" && openAlertsCount > 0 && (
+                                <span
+                                  className={`shrink-0 font-mono text-[11px] font-bold tabular-nums ${
+                                    active ? "text-primary-foreground" : "text-critical"
+                                  }`}
+                                >
+                                  {openAlertsCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
       {/* Mobile Bottom Navigation Bar (only for User App or Demo Mode) */}
-      {shouldShowMobileBottomNav({
-        demoMode,
-        hasUser: Boolean(user),
-        role: accountProfile?.role ?? user?.role,
-      }) && (
+      {showMobileNav && (
         <nav
           aria-label="Mobile screens"
           className="fixed inset-x-0 bottom-0 z-40 grid h-16 grid-cols-5 border-t bg-card/95 backdrop-blur-md lg:hidden"
@@ -265,9 +332,9 @@ export function Nav() {
                 onClick={() => {
                   setActivePortal("user");
                   setActiveScreen(tab.id);
-                  setMoreOpen(false);
+                  setFeatureSheetOpen(false);
                 }}
-                className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
+                className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
                   active ? "text-primary" : "text-muted-foreground"
                 }`}
               >
@@ -278,15 +345,25 @@ export function Nav() {
           })}
           <button
             type="button"
-            onClick={() => setMoreOpen((v) => !v)}
-            className={`relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
-              moreOpen ? "text-primary" : "text-muted-foreground"
+            onClick={() => {
+              setUtilityMenuOpen(false);
+              setFeatureSheetOpen((v) => !v);
+            }}
+            aria-expanded={featureSheetOpen}
+            className={`relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
+              featureSheetOpen || isSecondaryScreenActive ? "text-primary" : "text-muted-foreground"
             }`}
           >
             <LayoutGrid className="h-5 w-5" />
-            <span>More</span>
+            <span className="truncate max-w-[68px]">
+              {isSecondaryScreenActive
+                ? t(APP_FEATURES.find((f) => f.id === activeScreen)?.labelKey ?? "navHome")
+                : "All Tools"}
+            </span>
             {openAlertsCount > 0 && (
-              <span className="absolute right-4 top-2 h-2 w-2 rounded-full bg-critical" />
+              <span className="absolute right-3 top-1.5 font-mono text-[10px] font-bold text-critical tabular-nums">
+                {openAlertsCount}
+              </span>
             )}
           </button>
         </nav>
@@ -295,15 +372,13 @@ export function Nav() {
   );
 }
 
-export const TEAM = ["Noor Afshar", "Vaibhav Vijaykumar Shinde", "Madeeha Yamen"];
-
 export function CreditsStrip() {
   return (
     <div className="rounded-2xl border bg-card p-5 shadow-soft">
       <p className="text-xs font-semibold uppercase tracking-[0.2em] text-deep">
         Micro Trap Engineering Team
       </p>
-      <p className="mt-2 text-sm font-semibold text-foreground">{TEAM.join(" · ")}</p>
+      <p className="mt-2 text-sm font-semibold text-foreground">{TEAM_MEMBERS.join(" · ")}</p>
       <p className="mt-1 text-xs text-muted-foreground">
         Electronics & Communication Engineering · Government SKSJTI, Bengaluru
       </p>
@@ -362,7 +437,7 @@ export function Footer() {
         <div>
           <h3 className="text-sm font-semibold">Built By Team Aqua Nova</h3>
           <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
-            {TEAM.map((n) => (
+            {TEAM_MEMBERS.map((n) => (
               <li key={n}>{n}</li>
             ))}
           </ul>

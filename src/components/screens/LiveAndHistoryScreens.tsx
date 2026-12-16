@@ -231,7 +231,7 @@ export function LiveWashScreen() {
 }
 
 export function HistoryScreen() {
-  const { washes, setActiveScreen } = useTelemetry();
+  const { washes, history, aiState, setActiveScreen } = useTelemetry();
 
   const chartData = [...washes]
     .slice(0, 12)
@@ -241,6 +241,8 @@ export function HistoryScreen() {
       loadDelta: w.loadDelta,
       avgFlow: w.avgFlow,
     }));
+
+  const latestAi = aiState.latestCompleted ?? aiState.latestAttempt;
 
   return (
     <div className="space-y-5">
@@ -253,7 +255,58 @@ export function HistoryScreen() {
           Each completed wash shows measured flow/turbidity/pressure and the estimated load added to
           your filter mesh.
         </p>
+        {latestAi && (
+          <div className="mt-3 rounded-2xl border bg-muted/30 p-3 text-xs">
+            <span className="font-semibold text-foreground">
+              Latest AI Prediction ({latestAi.analysisCode}):{" "}
+            </span>
+            <span className="text-muted-foreground">{latestAi.summary}</span>
+            <span className="ml-2 text-[11px] text-muted-foreground">
+              ({new Date(latestAi.createdAt).toLocaleString()})
+            </span>
+          </div>
+        )}
       </section>
+
+      <Panel
+        title="Historical flow-rate trend (L/min)"
+        icon={<Waves className="h-4 w-4 text-primary" />}
+      >
+        {history.length === 0 ? (
+          <div className="grid h-36 place-items-center rounded-xl border border-dashed p-4 text-center text-xs text-muted-foreground">
+            No flow-rate readings recorded yet. Historical flow trends appear here automatically as
+            readings are stored.
+          </div>
+        ) : (
+          <div className="h-44">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={history} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="label" tick={{ fontSize: 10 }} interval={10} />
+                <YAxis domain={[0, 14]} tick={{ fontSize: 11 }} />
+                <Tooltip
+                  contentStyle={{
+                    borderRadius: 12,
+                    border: "1px solid var(--border)",
+                    backgroundColor: "var(--card)",
+                    color: "var(--foreground)",
+                    fontSize: 12,
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="flow"
+                  name="Flow Rate (L/min)"
+                  stroke="var(--ocean)"
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </Panel>
 
       <Panel title="Load added per wash trend" icon={<History className="h-4 w-4 text-primary" />}>
         {chartData.length === 0 ? (

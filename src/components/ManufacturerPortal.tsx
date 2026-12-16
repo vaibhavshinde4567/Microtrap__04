@@ -613,38 +613,65 @@ export function ManufacturerPortal() {
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="flex flex-wrap gap-2 print:hidden">
-        {(
-          [
-            ["overview", "Overview & Agreement", Cpu],
-            ["fleet", "Factories & Fleet", Factory],
-            ["maintenance", "Maintenance & Chambers", ShieldAlert],
-            ["ledger", "Collection Ledger", PackageCheck],
-            ["lab", "Lab Samples", FlaskConical],
-            ["service", "Service Requests", Wrench],
-            ["team", "Team & RBAC", Users],
-          ] as const
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            onClick={() => setTab(id)}
-            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
-              tab === id
-                ? "bg-brand text-white shadow-soft"
-                : "border bg-card text-muted-foreground hover:bg-muted"
-            }`}
+      {(() => {
+        const mfgTabs = [
+          ["overview", "Overview & Agreement", Cpu],
+          ["fleet", "Factories & Fleet", Factory],
+          ["maintenance", "Maintenance & Chambers", ShieldAlert],
+          ["ledger", "Collection Ledger", PackageCheck],
+          ["lab", "Lab Samples", FlaskConical],
+          ["service", "Service Requests", Wrench],
+          ["team", "Team & RBAC", Users],
+        ] as const;
+        return (
+          <div
+            role="tablist"
+            aria-label="Manufacturer portal sections"
+            className="flex items-center gap-1 overflow-x-auto rounded-2xl border bg-card p-1.5 shadow-soft print:hidden"
+            onKeyDown={(e) => {
+              const idx = mfgTabs.findIndex(([id]) => id === tab);
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setTab(mfgTabs[(idx + 1) % mfgTabs.length]![0]);
+              } else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                setTab(mfgTabs[(idx - 1 + mfgTabs.length) % mfgTabs.length]![0]);
+              }
+            }}
           >
-            <Icon className="h-3.5 w-3.5" />
-            {label}
-            {id === "maintenance" &&
-              (data?.maintenance?.summary.filtersDueForChamberCleaning ?? 0) > 0 && (
-                <span className="ml-1 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                  {data?.maintenance?.summary.filtersDueForChamberCleaning}
-                </span>
-              )}
-          </button>
-        ))}
-      </div>
+            {mfgTabs.map(([id, label, Icon]) => {
+              const active = tab === id;
+              const dueCount = data?.maintenance?.summary.filtersDueForChamberCleaning ?? 0;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setTab(id)}
+                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition ${
+                    active
+                      ? "bg-primary text-primary-foreground shadow-soft"
+                      : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{label}</span>
+                  {id === "maintenance" && dueCount > 0 && (
+                    <span
+                      className={`ml-1 font-mono text-[11px] font-bold tabular-nums ${
+                        active ? "text-primary-foreground" : "text-warn"
+                      }`}
+                    >
+                      ({dueCount})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {loading && !data && (
         <div className="rounded-3xl border bg-card p-8 text-center text-sm text-muted-foreground">

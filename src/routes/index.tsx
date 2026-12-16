@@ -1,7 +1,13 @@
+import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { AnimatePresence, motion } from "framer-motion";
 import { useTelemetry } from "@/store/telemetry";
-import { useAppLocale } from "@/lib/i18n";
-import { CreditsStrip, SCREEN_NAV_ITEMS } from "@/components/Layout";
+import { CreditsStrip } from "@/components/Layout";
+import {
+  FeatureContextBar,
+  FeatureQuickSwitcher,
+  WorkspaceSidebar,
+} from "@/components/FeatureWorkspaceNav";
 import { ManufacturerPortal } from "@/components/ManufacturerPortal";
 import { GovernmentPortal } from "@/components/GovernmentPortal";
 import { AccountPanel } from "@/components/AccountPanel";
@@ -12,7 +18,7 @@ import { WashCoachScreen, AlertsScreen } from "@/components/screens/CoachAndAler
 import { CleaningGuideScreen } from "@/components/screens/CleaningGuideScreen";
 import { FibreBankScreen, TraceScreen } from "@/components/screens/FibreBankAndTraceScreens";
 import { ImpactScreen, ManagerScreen } from "@/components/screens/ImpactAndManagerScreens";
-import { cn } from "@/lib/utils";
+import { APP_FEATURES } from "@/lib/navigation";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -37,7 +43,35 @@ export const Route = createFileRoute("/")({
 
 function Dashboard() {
   const s = useTelemetry();
-  const { t } = useAppLocale();
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  // Global Cmd/Ctrl+K quick feature switcher + Alt+1..0 direct screen shortcuts
+  useEffect(() => {
+    if (!s.user && !s.demoMode) return;
+    const effectiveRole = s.accountProfile?.role ?? s.user?.role;
+    if (!s.demoMode && (effectiveRole === "manufacturer" || effectiveRole === "government")) {
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSwitcherOpen((v) => !v);
+        return;
+      }
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        const match = APP_FEATURES.find((f) => f.shortcutNumber === e.key);
+        if (match) {
+          e.preventDefault();
+          s.setActivePortal("user");
+          s.setActiveScreen(match.id);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [s]);
 
   // Unauthenticated visitors (not in Demo Mode) land on the dedicated MicroTrap Unified Access Portal
   if (!s.user && !s.demoMode) {
@@ -99,64 +133,46 @@ function Dashboard() {
     );
   }
 
-  const openAlertsCount = s.alerts.filter((a) => !a.resolved).length;
-
   return (
     <div className="bg-hero">
-      <div className="mx-auto max-w-7xl space-y-5 px-3 py-4 sm:px-4 sm:py-6">
-        {/* Desktop 10-Screen Navigation Rail */}
-        <nav
-          aria-label="Screens"
-          className="hidden lg:flex flex-wrap items-center gap-1.5 rounded-2xl border bg-card p-2 shadow-soft"
-        >
-          {SCREEN_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = s.activeScreen === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => s.setActiveScreen(item.id)}
-                className={cn(
-                  "relative flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition",
-                  active
-                    ? "bg-primary text-primary-foreground shadow-soft"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                )}
+      <FeatureQuickSwitcher open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
+      <div className="mx-auto max-w-7xl px-3 py-4 sm:px-4 sm:py-6">
+        <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+          {/* Desktop Structured Sidebar Navigation */}
+          <WorkspaceSidebar onOpenSwitcher={() => setSwitcherOpen(true)} />
+
+          {/* Main Feature Viewport */}
+          <div className="min-w-0 flex-1 space-y-5">
+            <FeatureContextBar onOpenSwitcher={() => setSwitcherOpen(true)} />
+
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={s.activeScreen}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                className="space-y-6"
               >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span>{t(item.labelKey)}</span>
-                {item.id === "alerts" && openAlertsCount > 0 && (
-                  <span
-                    className={cn(
-                      "ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold",
-                      active ? "bg-white text-primary" : "bg-critical text-white",
-                    )}
-                  >
-                    {openAlertsCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+                {s.activeScreen === "home" && <HomeScreen />}
+                {s.activeScreen === "live" && <LiveWashScreen />}
+                {s.activeScreen === "history" && <HistoryScreen />}
+                {s.activeScreen === "coach" && <WashCoachScreen />}
+                {s.activeScreen === "alerts" && <AlertsScreen />}
+                {s.activeScreen === "cleaning" && <CleaningGuideScreen />}
+                {s.activeScreen === "fibre_bank" && <FibreBankScreen />}
+                {s.activeScreen === "trace" && <TraceScreen />}
+                {s.activeScreen === "impact" && <ImpactScreen />}
+                {s.activeScreen === "manager" && <ManagerScreen />}
 
-        {/* Active Screen */}
-        {s.activeScreen === "home" && <HomeScreen />}
-        {s.activeScreen === "live" && <LiveWashScreen />}
-        {s.activeScreen === "history" && <HistoryScreen />}
-        {s.activeScreen === "coach" && <WashCoachScreen />}
-        {s.activeScreen === "alerts" && <AlertsScreen />}
-        {s.activeScreen === "cleaning" && <CleaningGuideScreen />}
-        {s.activeScreen === "fibre_bank" && <FibreBankScreen />}
-        {s.activeScreen === "trace" && <TraceScreen />}
-        {s.activeScreen === "impact" && <ImpactScreen />}
-        {s.activeScreen === "manager" && <ManagerScreen />}
+                {/* Account Identity & Session Controls when signed in on Home */}
+                {s.activeScreen === "home" && s.user && <AccountPanel />}
+              </motion.div>
+            </AnimatePresence>
 
-        {/* Account Identity & Session Controls when signed in on Home */}
-        {s.activeScreen === "home" && s.user && <AccountPanel />}
-
-        <CreditsStrip />
+            <CreditsStrip />
+          </div>
+        </div>
       </div>
     </div>
   );

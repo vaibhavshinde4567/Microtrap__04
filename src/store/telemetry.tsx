@@ -61,12 +61,61 @@ import {
   setHasCookieSession,
   signInWithGoogle,
 } from "@/lib/firebase";
+import {
+  getSupabaseBrowserClient,
+  resolvePublicSupabaseConfig,
+  subscribeMicrotrapRealtime,
+  type ClientSupabaseConfig,
+} from "@/lib/supabase-client";
+import { parseScreenFromSearch } from "@/lib/navigation";
 
 export type Mode = DataSource;
 export type ConnStatus = "live" | "cloudsql" | "disconnected";
+export type SyncTransportMode = "realtime" | "polling" | "offline" | "unconfigured";
 export type HistoryPoint = TelemetryPoint;
 export type Insight = RealTimeInsight;
 export type PortalRole = "user" | "manager" | "partner" | "manufacturer" | "government";
+
+export interface SyncedAiAnalysis {
+  id: number;
+  analysisCode: string;
+  scope: string;
+  status: "completed" | "insufficient_data" | "failed" | string;
+  modelName: string;
+  modelVersion: string;
+  filterHealthStatus?: string | null;
+  cloggingCondition?: string | null;
+  flowRateDelta?: number | null;
+  confidenceScore?: number | null;
+  observations: string[];
+  recommendations: string[];
+  predictions: string[];
+  summary: string | null;
+  dataQualityNotes: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface SyncedAutomationEvent {
+  id: number;
+  eventCode: string;
+  eventType: string;
+  processingStatus: string;
+  httpStatus: number | null;
+  retryCount: number;
+  errorMessage: string | null;
+  processedAt: string | null;
+  createdAt: string;
+}
+
+export interface CollectionMonitoringSummary {
+  accumulationCalibrated: boolean;
+  calibratedAccumulationRateGPerHour: number | null;
+  collectionReminderThresholdGrams: number | null;
+  estimatedAccumulationGrams: number | null;
+  estimationStatus: "calibrated" | "uncalibrated_disabled";
+  calibrationNote: string;
+}
 
 export interface AuthAccountUser {
   id: number;
@@ -248,6 +297,7 @@ export interface MaintenanceFilterSummary {
   lastFilterCleaning: string | null;
   maintenanceStatus: MaintenanceStatus;
   evaluation: MaintenanceEvaluation;
+  collectionMonitoring?: CollectionMonitoringSummary;
   activeReminder: MaintenanceActiveReminder | null;
 }
 
@@ -270,6 +320,7 @@ export interface NotificationDeliveryItem {
   filterId: number;
   filterCode: string;
   notificationType: string;
+  notificationCategory?: string;
   channel: string;
   recipient: string | null;
   title: string;
@@ -277,8 +328,10 @@ export interface NotificationDeliveryItem {
   reminderStage: number;
   reminderStatus: string;
   deliveryStatus: string;
+  isResolved?: boolean;
   nextReminderAt: string | null;
   readAt: string | null;
+  resolvedAt?: string | null;
   createdAt: string;
 }
 
@@ -397,6 +450,27 @@ interface TelemetryContextValue {
     params: Partial<NotificationPreferencesState>,
   ) => Promise<{ ok: boolean; message: string }>;
   markNotificationRead: (deliveryId?: number) => Promise<void>;
+  resolveInAppNotification: (deliveryId: number) => Promise<void>;
+  syncState: {
+    mode: SyncTransportMode;
+    supabaseConfigured: boolean;
+    realtimeSubscribed: boolean;
+    lastSyncedAt: string | null;
+    error: string | null;
+  };
+  aiState: {
+    latestAttempt: SyncedAiAnalysis | null;
+    latestCompleted: SyncedAiAnalysis | null;
+    analyses: SyncedAiAnalysis[];
+    geminiConfigured: boolean | null;
+    modelName: string;
+    loading: boolean;
+    running: boolean;
+    error: string | null;
+    refresh: () => Promise<void>;
+    runNow: () => Promise<void>;
+  };
+  automationEvents: SyncedAutomationEvent[];
   createFibrePouch: (params: {
     userWeightGrams: number;
     collectionPoint: string;
@@ -620,7 +694,7 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<ConnStatus>("disconnected");
   const [lastError, setLastError] = useState<string | null>(null);
   const [activePortal, setActivePortalState] = useState<PortalRole>("user");
-  const [activeScreen, setActiveScreen] = useState<AppScreenId>("home");
+  const [activeScreen, setActiveScreenState] = useState<AppScreenId>("home");
   const [refreshTick, setRefreshTick] = useState(0);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
@@ -630,6 +704,24 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
   const [fibreBank, setFibreBank] = useState<FibreBankState>(emptyFibreBank);
   const [managerFleet, setManagerFleet] = useState<ManagerFleetState>(emptyManagerFleet);
   const [maintenance, setMaintenance] = useState<MaintenanceState>(emptyMaintenanceState);
+
+  // Supabase Realtime + 30s fallback + AI / Automation Sync state
+  const [supabasePublicConfig, setSupabasePublicConfig] = useState<ClientSupabaseConfig | null>(
+    null,
+  );
+  const [realtimeSubscribed, setRealtimeSubscribed] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [automationEvents, setAutomationEvents] = useState<SyncedAutomationEvent[]>([]);
+
+  const [aiAnalyses, setAiAnalyses] = useState<SyncedAiAnalysis[]>([]);
+  const [aiLatestAttempt, setAiLatestAttempt] = useState<SyncedAiAnalysis | null>(null);
+  const [aiLatestCompleted, setAiLatestCompleted] = useState<SyncedAiAnalysis | null>(null);
+  const [aiGeminiConfigured, setAiGeminiConfigured] = useState<boolean | null>(null);
+  const [aiModelName, setAiModelName] = useState("gemini-4-hydrogen");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiRunning, setAiRunning] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   // Isolated Demo Mode state (never mixed with Cloud SQL!)
   const [demoMode, setDemoModeState] = useState(false);
@@ -716,9 +808,9 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
         } else {
           setActivePortalState("user");
           if (data.user.role === "manager") {
-            setActiveScreen((prev) => (prev === "home" ? "manager" : prev));
+            setActiveScreenState((prev) => (prev === "home" ? "manager" : prev));
           } else if (data.user.role === "partner") {
-            setActiveScreen((prev) => (prev === "home" ? "fibre_bank" : prev));
+            setActiveScreenState((prev) => (prev === "home" ? "fibre_bank" : prev));
           }
         }
 
@@ -774,15 +866,82 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshAiAnalysis = useCallback(async () => {
+    if (demoMode || !userRef.current) return;
+    const role = userRef.current.role;
+    const scope =
+      role === "manufacturer" ? "manufacturer" : role === "government" ? "government" : "user";
+    const filterQ = scope === "user" && activeFilterDbId ? `&filterId=${activeFilterDbId}` : "";
+    setAiLoading(true);
+    try {
+      const res = await authFetch(`/api/ai/analyze?scope=${scope}${filterQ}`, {
+        cache: "no-store",
+      });
+      const data = (await res.json()) as {
+        geminiConfigured?: boolean;
+        modelName?: string;
+        analyses?: SyncedAiAnalysis[];
+        latestCompleted?: SyncedAiAnalysis | null;
+        latestAttempt?: SyncedAiAnalysis | null;
+        error?: string;
+      };
+      if (typeof data.geminiConfigured === "boolean") {
+        setAiGeminiConfigured(data.geminiConfigured);
+      }
+      if (data.modelName) setAiModelName(data.modelName);
+      if (Array.isArray(data.analyses)) setAiAnalyses(data.analyses);
+      if (data.latestAttempt !== undefined) setAiLatestAttempt(data.latestAttempt ?? null);
+      if (data.latestCompleted !== undefined) setAiLatestCompleted(data.latestCompleted ?? null);
+      setAiError(!res.ok && data.error ? data.error : null);
+    } catch {
+      setAiError("Unable to reach AI analysis endpoint.");
+    } finally {
+      setAiLoading(false);
+    }
+  }, [activeFilterDbId, demoMode]);
+
+  const runAiAnalysisNow = useCallback(async () => {
+    if (demoMode || !userRef.current) return;
+    const role = userRef.current.role;
+    const scope =
+      role === "manufacturer" ? "manufacturer" : role === "government" ? "government" : "user";
+    setAiRunning(true);
+    setAiError(null);
+    try {
+      const res = await authFetch("/api/ai/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          scope,
+          ...(scope === "user" && activeFilterDbId ? { filterDbId: activeFilterDbId } : {}),
+        }),
+      });
+      const data = (await res.json()) as {
+        analysis?: SyncedAiAnalysis;
+        latestCompleted?: SyncedAiAnalysis | null;
+        analyses?: SyncedAiAnalysis[];
+        error?: string;
+      };
+      if (data.analysis) setAiLatestAttempt(data.analysis);
+      if (data.latestCompleted !== undefined) setAiLatestCompleted(data.latestCompleted ?? null);
+      if (Array.isArray(data.analyses)) setAiAnalyses(data.analyses);
+      if (!res.ok) setAiError(data.error ?? "Gemini AI analysis failed.");
+    } catch {
+      setAiError("Network error running AI analysis.");
+    } finally {
+      setAiRunning(false);
+    }
+  }, [activeFilterDbId, demoMode]);
+
   const refreshAppData = useCallback(async () => {
     if (demoMode || !userRef.current) return;
     try {
       const filterQ = activeFilterDbId ? `?filterId=${activeFilterDbId}` : "";
-      const [washRes, alertRes, fibreRes, maintRes] = await Promise.all([
+      const [washRes, alertRes, fibreRes, maintRes, webhookRes] = await Promise.all([
         authFetch(`/api/washes${filterQ}`, { cache: "no-store" }),
         authFetch(`/api/alerts${filterQ}`, { cache: "no-store" }),
         authFetch("/api/fibre-bank", { cache: "no-store" }),
         authFetch(`/api/maintenance${filterQ}`, { cache: "no-store" }),
+        authFetch("/api/webhooks/n8n", { cache: "no-store" }),
       ]);
       if (washRes.ok) {
         const w = (await washRes.json()) as { washes?: WashSessionSummary[] };
@@ -810,6 +969,22 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
           maybeFireBrowserPush(m);
         }
       }
+      if (webhookRes.ok) {
+        const wh = (await webhookRes.json()) as {
+          supabasePublic?: ClientSupabaseConfig;
+          recentEvents?: SyncedAutomationEvent[];
+        };
+        if (wh.supabasePublic) {
+          setSupabasePublicConfig((prev) =>
+            prev?.url === wh.supabasePublic?.url && prev?.anonKey === wh.supabasePublic?.anonKey
+              ? prev
+              : wh.supabasePublic!,
+          );
+        }
+        if (Array.isArray(wh.recentEvents)) {
+          setAutomationEvents(wh.recentEvents);
+        }
+      }
       if (userRef.current.role === "manager" || userRef.current.role === "manufacturer") {
         const mgrRes = await authFetch("/api/manager", { cache: "no-store" });
         if (mgrRes.ok) {
@@ -817,12 +992,15 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
           if (Array.isArray(mgr.filters)) setManagerFleet(mgr);
         }
       }
+      await refreshAiAnalysis();
       const savedTs = new Date().toISOString();
       setLastSavedAt(savedTs);
+      setLastSyncedAt(savedTs);
+      setSyncError(null);
     } catch {
-      // offline fallback preserves last state
+      setSyncError("Sync temporarily offline — retrying automatically.");
     }
-  }, [activeFilterDbId, demoMode, maybeFireBrowserPush]);
+  }, [activeFilterDbId, demoMode, maybeFireBrowserPush, refreshAiAnalysis]);
 
   useEffect(() => {
     try {
@@ -923,6 +1101,59 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     }
   }, [demoMode, user, activeFilterDbId, refreshAppData]);
 
+  // Supabase Realtime channel subscription (when public URL & anonKey are available)
+  useEffect(() => {
+    if (demoMode || !user) {
+      setRealtimeSubscribed(false);
+      return;
+    }
+
+    const client = getSupabaseBrowserClient(supabasePublicConfig);
+    if (!client) {
+      setRealtimeSubscribed(false);
+      return;
+    }
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const channelName = `microtrap-sync-${user.uid}-${activeFilterDbId ?? "all"}`;
+    const unsubscribe = subscribeMicrotrapRealtime({
+      client,
+      channelName,
+      onChange: () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          setRefreshTick((n) => n + 1);
+          void refreshAppData();
+        }, 300);
+      },
+      onStatusChange: (transportStatus) => {
+        setRealtimeSubscribed(transportStatus === "SUBSCRIBED");
+        if (transportStatus === "CHANNEL_ERROR" || transportStatus === "TIMED_OUT") {
+          setSyncError("Supabase Realtime unavailable — 30s polling fallback active.");
+        } else if (transportStatus === "SUBSCRIBED") {
+          setSyncError(null);
+        }
+      },
+    });
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      setRealtimeSubscribed(false);
+      unsubscribe();
+    };
+  }, [demoMode, user, activeFilterDbId, supabasePublicConfig, refreshAppData]);
+
+  // 30-second fallback polling whenever Supabase Realtime is disconnected or pending config
+  useEffect(() => {
+    if (demoMode || !user || realtimeSubscribed) return;
+
+    const timer = setInterval(() => {
+      void refreshAppData();
+    }, 30_000);
+
+    return () => clearInterval(timer);
+  }, [demoMode, user, realtimeSubscribed, refreshAppData]);
+
   // Demo mode live wash simulation ticker (strictly client memory, never touches Cloud SQL!)
   useEffect(() => {
     if (!demoMode) return;
@@ -1018,6 +1249,49 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     [accountProfile?.role, demoMode],
   );
 
+  // Sync ?screen= URL query parameter and browser Back/Forward navigation
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const fromUrl = parseScreenFromSearch(window.location.search);
+    if (fromUrl) {
+      setActiveScreenState(fromUrl);
+    }
+    const handlePopState = () => {
+      const next = parseScreenFromSearch(window.location.search) ?? "home";
+      setActiveScreenState(next);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const setActiveScreen = useCallback((screen: AppScreenId) => {
+    setActiveScreenState((prev) => {
+      if (prev === screen) return prev;
+      return screen;
+    });
+    if (typeof window !== "undefined") {
+      try {
+        const url = new URL(window.location.href);
+        if (screen === "home") {
+          url.searchParams.delete("screen");
+        } else {
+          url.searchParams.set("screen", screen);
+        }
+        const nextHref = `${url.pathname}${url.search}${url.hash}`;
+        if (
+          nextHref !== `${window.location.pathname}${window.location.search}${window.location.hash}`
+        ) {
+          window.history.pushState({ screen }, "", nextHref);
+        }
+        if (window.scrollY > 120) {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+      } catch {
+        // ignore URL manipulation issues in restricted environments
+      }
+    }
+  }, []);
+
   const signOutUser = useCallback(async () => {
     await logOut();
     setAccountProfile(null);
@@ -1036,8 +1310,23 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     setFibreBank(emptyFibreBank());
     setManagerFleet(emptyManagerFleet());
     setMaintenance(emptyMaintenanceState());
+    setAiAnalyses([]);
+    setAiLatestAttempt(null);
+    setAiLatestCompleted(null);
+    setAutomationEvents([]);
+    setRealtimeSubscribed(false);
+    setLastSyncedAt(null);
     setActivePortalState("user");
-    setActiveScreen("home");
+    setActiveScreenState("home");
+    if (typeof window !== "undefined") {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("screen");
+        window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // ignore
+      }
+    }
   }, []);
 
   const signOutAllDevices = useCallback(async () => {
@@ -1907,6 +2196,45 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     [demoMode],
   );
 
+  const resolveInAppNotification = useCallback(
+    async (deliveryId: number) => {
+      if (demoMode) {
+        const nowIso = new Date().toISOString();
+        setDemoMaintenance((prev) => {
+          const next = prev.notifications.map((n) =>
+            n.id === deliveryId
+              ? {
+                  ...n,
+                  readAt: n.readAt ?? nowIso,
+                  resolvedAt: nowIso,
+                  deliveryStatus: "resolved",
+                  reminderStatus: "completed",
+                  isResolved: true,
+                }
+              : n,
+          );
+          return {
+            ...prev,
+            notifications: next,
+            unreadCount: next.filter(
+              (n) => n.channel === "in_dashboard" && !n.readAt && !n.isResolved,
+            ).length,
+          };
+        });
+        return;
+      }
+      const res = await authFetch("/api/maintenance", {
+        method: "POST",
+        body: JSON.stringify({ action: "resolve_notification", deliveryId }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { maintenance?: MaintenanceState };
+        if (data.maintenance) setMaintenance(data.maintenance);
+      }
+    },
+    [demoMode],
+  );
+
   const markFilterCleaned = useCallback(
     async (wasteWeightGrams = 0, notes?: string) => {
       void wasteWeightGrams;
@@ -2129,6 +2457,18 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     lastStateRef.current = null;
   }, []);
 
+  const resolvedPublicSupabase = resolvePublicSupabaseConfig(supabasePublicConfig);
+  const syncMode: SyncTransportMode =
+    typeof navigator !== "undefined" && !navigator.onLine
+      ? "offline"
+      : realtimeSubscribed
+        ? "realtime"
+        : user
+          ? "polling"
+          : resolvedPublicSupabase.configured
+            ? "polling"
+            : "unconfigured";
+
   const value: TelemetryContextValue = {
     user,
     accountProfile,
@@ -2188,6 +2528,27 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     updateMaintenanceConfig,
     updateNotificationPreferences,
     markNotificationRead,
+    resolveInAppNotification,
+    syncState: {
+      mode: syncMode,
+      supabaseConfigured: resolvedPublicSupabase.configured,
+      realtimeSubscribed,
+      lastSyncedAt,
+      error: syncError,
+    },
+    aiState: {
+      latestAttempt: aiLatestAttempt,
+      latestCompleted: aiLatestCompleted,
+      analyses: aiAnalyses,
+      geminiConfigured: aiGeminiConfigured,
+      modelName: aiModelName,
+      loading: aiLoading,
+      running: aiRunning,
+      error: aiError,
+      refresh: refreshAiAnalysis,
+      runNow: runAiAnalysisNow,
+    },
+    automationEvents,
     createFibrePouch,
     confirmPartnerPouch,
     advancePouchStage,

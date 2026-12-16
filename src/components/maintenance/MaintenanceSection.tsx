@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   History,
-  Mail,
   RefreshCw,
   Settings2,
   ShieldAlert,
@@ -20,6 +19,12 @@ import { cn } from "@/lib/utils";
 
 type MaintTab = "history" | "notifications" | "settings";
 
+const NOTIF_CATEGORY_LABELS: Record<string, string> = {
+  filter_clogging_warning: "Filter clogging warning",
+  chamber_cleaning_reminder: "Collection chamber cleaning reminder",
+  microfibre_collection_reminder: "Microfibre collection reminder",
+};
+
 export function MaintenanceSection() {
   const {
     maintenance,
@@ -32,6 +37,7 @@ export function MaintenanceSection() {
     updateMaintenanceConfig,
     updateNotificationPreferences,
     markNotificationRead,
+    resolveInAppNotification,
   } = useTelemetry();
 
   const [subTab, setSubTab] = useState<MaintTab>("history");
@@ -611,16 +617,18 @@ export function MaintenanceSection() {
         </div>
       )}
 
-      {/* Sub-tab 2: Notification Centre & Channel Preferences */}
+      {/* Sub-tab 2: In-App Notification Centre & Channel Preferences */}
       {subTab === "notifications" && (
         <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border bg-background/60 p-3.5 text-xs">
               <div className="flex items-center gap-2">
                 <BellRing className="h-4 w-4 text-primary" />
                 <div>
-                  <p className="font-semibold text-foreground">In-Dashboard Alerts</p>
-                  <p className="text-[11px] text-muted-foreground">Active inside portal</p>
+                  <p className="font-semibold text-foreground">In-App Notifications</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Primary in-dashboard notification centre (in-app only)
+                  </p>
                 </div>
               </div>
               <input
@@ -629,26 +637,6 @@ export function MaintenanceSection() {
                 onChange={(e) =>
                   void updateNotificationPreferences({
                     inDashboardNotifications: e.target.checked,
-                  })
-                }
-                className="h-4 w-4 accent-primary"
-              />
-            </label>
-
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border bg-background/60 p-3.5 text-xs">
-              <div className="flex items-center gap-2">
-                <Mail className="h-4 w-4 text-primary" />
-                <div>
-                  <p className="font-semibold text-foreground">Email Reminders</p>
-                  <p className="text-[11px] text-muted-foreground">Dispatches to account email</p>
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={maintenance.preferences.emailNotifications}
-                onChange={(e) =>
-                  void updateNotificationPreferences({
-                    emailNotifications: e.target.checked,
                   })
                 }
                 className="h-4 w-4 accent-primary"
@@ -674,7 +662,7 @@ export function MaintenanceSection() {
 
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Recent Maintenance Notifications
+              Recent In-App Notifications
             </h3>
             {maintenance.unreadCount > 0 && (
               <Button
@@ -690,46 +678,79 @@ export function MaintenanceSection() {
           </div>
 
           <div className="space-y-2 max-h-64 overflow-y-auto">
-            {maintenance.notifications.slice(0, 20).map((n) => (
-              <div
-                key={n.id}
-                className={cn(
-                  "rounded-2xl border p-3 text-xs flex flex-wrap items-start justify-between gap-2",
-                  n.readAt ? "bg-background/40 opacity-75" : "bg-muted/30 border-primary/40",
-                )}
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono font-bold text-primary">{n.filterCode}</span>
-                    <span className="font-semibold text-foreground">{n.title}</span>
-                    <span className="rounded border px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
-                      {n.channel} · {n.deliveryStatus.replace(/_/g, " ")}
-                    </span>
+            {maintenance.notifications.slice(0, 20).map((n) => {
+              const resolved = Boolean(
+                n.isResolved || n.resolvedAt || n.deliveryStatus === "resolved",
+              );
+              const categoryLabel =
+                NOTIF_CATEGORY_LABELS[n.notificationCategory ?? ""] ??
+                "Collection chamber cleaning reminder";
+              return (
+                <div
+                  key={n.id}
+                  className={cn(
+                    "rounded-2xl border p-3 text-xs flex flex-wrap items-start justify-between gap-2",
+                    resolved ? "bg-background/40 opacity-75" : "bg-muted/30 border-primary/40",
+                  )}
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold text-primary">{n.filterCode}</span>
+                      <span className="rounded border bg-background px-1.5 py-0.5 text-[10px] font-semibold text-foreground">
+                        {categoryLabel}
+                      </span>
+                      <span
+                        className={cn(
+                          "rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase",
+                          resolved
+                            ? "border-leaf/40 bg-leaf/10 text-leaf"
+                            : "border-warn/40 bg-warn/10 text-warn",
+                        )}
+                      >
+                        {resolved ? "Resolved" : "Unresolved"}
+                      </span>
+                    </div>
+                    <p className="font-semibold text-foreground">{n.title}</p>
+                    <p className="text-muted-foreground">{n.message}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Created: {new Date(n.createdAt).toLocaleString()}
+                      {n.resolvedAt
+                        ? ` · Resolved: ${new Date(n.resolvedAt).toLocaleString()}`
+                        : n.nextReminderAt
+                          ? ` · Next reminder: ${new Date(n.nextReminderAt).toLocaleString()}`
+                          : ""}
+                    </p>
                   </div>
-                  <p className="text-muted-foreground">{n.message}</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    Sent: {new Date(n.createdAt).toLocaleString()}
-                    {n.nextReminderAt
-                      ? ` · Next reminder: ${new Date(n.nextReminderAt).toLocaleString()}`
-                      : ""}
-                  </p>
+                  <div className="flex items-center gap-1.5">
+                    {!n.readAt && n.channel === "in_dashboard" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void markNotificationRead(n.id)}
+                        className="h-7 text-[11px]"
+                      >
+                        Mark read
+                      </Button>
+                    )}
+                    {!resolved && n.channel === "in_dashboard" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void resolveInAppNotification(n.id)}
+                        className="h-7 text-[11px]"
+                      >
+                        Resolve
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                {!n.readAt && n.channel === "in_dashboard" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void markNotificationRead(n.id)}
-                    className="h-7 text-[11px]"
-                  >
-                    Mark read
-                  </Button>
-                )}
-              </div>
-            ))}
+              );
+            })}
             {maintenance.notifications.length === 0 && (
               <p className="py-5 text-center text-xs text-muted-foreground">
-                No chamber maintenance notifications generated yet.
+                No in-app maintenance notifications generated yet.
               </p>
             )}
           </div>
