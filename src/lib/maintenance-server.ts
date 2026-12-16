@@ -29,6 +29,8 @@ import {
   type MaintenanceEvaluation,
   type MaintenanceStatus,
 } from "@/lib/maintenance";
+import { createAndStoreCleaningReport } from "@/lib/reports-server";
+import { dispatchAutomationEvent } from "@/lib/automation";
 
 export type CleaningEventSource =
   "user_manual_confirmation" | "cleaning_guide" | "hardware_brush_cycle" | "admin_maintenance";
@@ -519,11 +521,44 @@ export async function recordFilterCleaningEvent(params: {
     .where(eq(filterMaintenanceStatus.filterId, owned.id))
     .returning();
 
+  let report: Awaited<ReturnType<typeof createAndStoreCleaningReport>> | null = null;
+  try {
+    report = await createAndStoreCleaningReport({
+      filterDbId: owned.id,
+      cleaningEventId: txResult.event.cleaningRecordId,
+      eventType: "filter_cleaning",
+      cleaningTimestamp: cleaningTs,
+      cleaningOutcome: txResult.event.cleaningStatus,
+      measuredWeightGrams: null,
+      chamberEmptied: false,
+      notes: txResult.event.notes,
+    });
+  } catch {
+    report = null;
+  }
+
+  void dispatchAutomationEvent({
+    eventType: "filter_cleaning_recorded",
+    accountId: params.userId,
+    organisationId: owned.organisationId,
+    filterId: owned.id,
+    deviceId: owned.filterId,
+    payload: {
+      cleaningRecordId: txResult.event.cleaningRecordId,
+      eventSource,
+      totalCycles: (finalStatus ?? txResult.status).totalFilterCleaningCycles,
+      cyclesSinceChamber: (finalStatus ?? txResult.status).cyclesSinceChamberCleaning,
+      reportCode: report?.reportCode ?? null,
+      reportStatus: report?.reportStatus ?? "failed",
+    },
+  }).catch(() => {});
+
   return {
     event: txResult.event,
     status: finalStatus ?? txResult.status,
     reminder,
     evaluation: evalState,
+    report,
     deduplicated: false,
   };
 }
@@ -674,7 +709,38 @@ export async function confirmChamberCleaningEvent(params: {
     deliveryStatus: "delivered",
   });
 
-  return txResult;
+  let report: Awaited<ReturnType<typeof createAndStoreCleaningReport>> | null = null;
+  try {
+    report = await createAndStoreCleaningReport({
+      filterDbId: owned.id,
+      cleaningEventId: chamberRecordId,
+      eventType: "chamber_cleaning",
+      cleaningTimestamp: confirmedAt,
+      cleaningOutcome: "confirmed",
+      measuredWeightGrams: reportedWeight,
+      chamberEmptied: true,
+      notes: txResult.chamberEvent.notes,
+    });
+  } catch {
+    report = null;
+  }
+
+  void dispatchAutomationEvent({
+    eventType: "chamber_cleaning_confirmed",
+    accountId: params.userId,
+    organisationId: owned.organisationId,
+    filterId: owned.id,
+    deviceId: owned.filterId,
+    payload: {
+      chamberRecordId,
+      reportedCollectedWeight: reportedWeight,
+      cyclesResetFrom: txResult.chamberEvent.cyclesResetFrom,
+      reportCode: report?.reportCode ?? null,
+      reportStatus: report?.reportStatus ?? "failed",
+    },
+  }).catch(() => {});
+
+  return { ...txResult, report };
 }
 
 export async function postponeCleaningReminder(params: {

@@ -1,10 +1,17 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema.ts";
+import { createMockDb, type DrizzleDbType } from "./mock-db.ts";
 
 declare global {
   var _postgresPool: Pool | undefined;
 }
+
+const hasSqlConfig = Boolean(
+  process.env["SQL_HOST"]?.trim() &&
+  process.env["SQL_DB_NAME"]?.trim() &&
+  process.env["SQL_USER"]?.trim(),
+);
 
 export const createPool = () => {
   if (!global._postgresPool) {
@@ -35,5 +42,18 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+let db: DrizzleDbType;
+if (hasSqlConfig) {
+  try {
+    const pool = createPool();
+    db = drizzle(pool, { schema }) as unknown as DrizzleDbType;
+  } catch {
+    console.warn("[AI Studio] Database not connected — using in-memory mock");
+    db = createMockDb();
+  }
+} else {
+  console.warn("[AI Studio] Database not connected — using in-memory mock");
+  db = createMockDb();
+}
+
+export { db };

@@ -19,6 +19,8 @@ import {
 import { useTelemetry } from "@/store/telemetry";
 import { authFetch } from "@/lib/firebase";
 import { MAINTENANCE_STATUS_PRESENTATION, type MaintenanceStatus } from "@/lib/maintenance";
+import { AiInsightsPanel } from "@/components/AiInsightsPanel";
+import { CleaningReportsPanel } from "@/components/CleaningReportsPanel";
 import { Button } from "@/components/ui/button";
 
 type MfgTab = "overview" | "fleet" | "maintenance" | "ledger" | "lab" | "service" | "team";
@@ -676,6 +678,15 @@ export function ManufacturerPortal() {
               batches and certified lab microplastic counts. Household user PII is never exposed in
               the manufacturer portal.
             </p>
+          </div>
+
+          <div className="lg:col-span-2 grid gap-6 lg:grid-cols-2">
+            <AiInsightsPanel scope="manufacturer" />
+            <CleaningReportsPanel
+              showIntegrationStatus
+              title="Fleet Cleaning & Maintenance PDF Reports"
+              description="Automated non-PII maintenance and chamber-cleaning PDF reports for your industrial units."
+            />
           </div>
 
           <div className="rounded-3xl border bg-card p-6 shadow-soft space-y-4">

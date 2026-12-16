@@ -7,16 +7,18 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
         try {
           const [
             { db },
-            { filterAlerts, filters, flowReadings, washSessions },
-            { classify, computeFilterLoad },
+            { filterAlerts, filters, flowReadings, users, washSessions },
+            { classify, computeFilterLoad, computeFlowRateFromPulses, CLOGGING_BRUSH_THRESHOLD },
             { detectTelemetryAlerts },
+            { dispatchAutomationEvent },
             { hashSecretToken },
-            { and, desc, eq, gte },
+            { and, desc, eq, gte, lte },
           ] = await Promise.all([
             import("@/db"),
             import("@/db/schema"),
             import("@/lib/esp32"),
             import("@/lib/microtrap-logic"),
+            import("@/lib/automation"),
             import("@/lib/security"),
             import("drizzle-orm"),
           ]);
@@ -24,11 +26,14 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
           const body = (await request.json()) as {
             deviceId?: string;
             deviceKey?: string;
+            pulses?: unknown;
+            readingIntervalSec?: unknown;
             flowRate?: unknown;
             flow?: unknown;
             turbidity?: unknown;
             pressure?: unknown;
             filterLoad?: unknown;
+            cloggingPercent?: unknown;
             chamberLevel?: unknown;
             collectionLevel?: unknown;
             washEvent?: unknown;
@@ -74,33 +79,56 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
             );
           }
 
+          const intervalSec =
+            typeof body.readingIntervalSec === "number" &&
+            Number.isFinite(body.readingIntervalSec) &&
+            body.readingIntervalSec > 0
+              ? body.readingIntervalSec
+              : 5;
+
+          const hasPulses = typeof body.pulses === "number" && Number.isFinite(body.pulses);
           const flowRate =
             typeof body.flowRate === "number"
               ? body.flowRate
               : typeof body.flow === "number"
                 ? body.flow
-                : NaN;
-          const turbidity = typeof body.turbidity === "number" ? body.turbidity : 0;
-          const pressure = typeof body.pressure === "number" ? body.pressure : 0;
+                : hasPulses
+                  ? computeFlowRateFromPulses(body.pulses as number, intervalSec)
+                  : NaN;
+
+          const turbidity =
+            typeof body.turbidity === "number" && Number.isFinite(body.turbidity)
+              ? body.turbidity
+              : null;
+          const pressure =
+            typeof body.pressure === "number" && Number.isFinite(body.pressure)
+              ? body.pressure
+              : null;
 
           if (!Number.isFinite(flowRate)) {
-            return Response.json({ error: "Numeric flowRate is required." }, { status: 400 });
+            return Response.json(
+              { error: "Numeric flowRate or YF-S201 pulses count is required." },
+              { status: 400 },
+            );
           }
 
           const hasFault =
             flowRate < 0 ||
             flowRate > 60 ||
-            !Number.isFinite(turbidity) ||
-            turbidity < 0 ||
-            turbidity > 2000 ||
-            !Number.isFinite(pressure) ||
-            pressure < 0 ||
-            pressure > 150;
+            (turbidity !== null && (turbidity < 0 || turbidity > 2000)) ||
+            (pressure !== null && (pressure < 0 || pressure > 150));
+
+          const rawClog =
+            typeof body.cloggingPercent === "number" && Number.isFinite(body.cloggingPercent)
+              ? body.cloggingPercent
+              : typeof body.filterLoad === "number" && Number.isFinite(body.filterLoad)
+                ? body.filterLoad
+                : null;
 
           const computedLoad = hasFault
             ? 0
-            : typeof body.filterLoad === "number" && Number.isFinite(body.filterLoad)
-              ? Math.max(0, Math.min(100, body.filterLoad))
+            : rawClog !== null
+              ? Math.max(0, Math.min(100, rawClog))
               : computeFilterLoad(flowRate, turbidity, pressure);
 
           const chamberLevelRaw =
@@ -133,6 +161,31 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
               ? new Date(body.timestamp > 1e12 ? body.timestamp : body.timestamp * 1000)
               : now;
 
+          // Prevent duplicate readings at the same timestamp window (+/- 1s)
+          const dupCheck = await db
+            .select({ id: flowReadings.id })
+            .from(flowReadings)
+            .where(
+              and(
+                eq(flowReadings.filterId, unit.id),
+                gte(flowReadings.recordedAt, new Date(recordedAt.getTime() - 1000)),
+                lte(flowReadings.recordedAt, new Date(recordedAt.getTime() + 1000)),
+              ),
+            )
+            .limit(1);
+
+          if (dupCheck[0] && typeof body.timestamp === "number") {
+            return Response.json(
+              {
+                ok: true,
+                deduplicated: true,
+                deviceId: unit.filterId,
+                readingId: dupCheck[0].id,
+              },
+              { status: 200 },
+            );
+          }
+
           // Fetch prior reading for sudden-flow-drop detection
           const prevRows = await db
             .select({ flow: flowReadings.flow })
@@ -142,7 +195,7 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
             .limit(1);
           const prevFlowRate = prevRows[0]?.flow ?? null;
 
-          // 1. Insert real flow reading
+          // 1. Insert real flow reading (preserve null for uninstalled turbidity/pressure sensors)
           const [savedReading] = await db
             .insert(flowReadings)
             .values({
@@ -150,8 +203,8 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
               filterId: unit.id,
               deviceId: unit.filterId,
               flow: Math.max(0, Number.isFinite(flowRate) ? flowRate : 0),
-              turbidity: Math.max(0, Number.isFinite(turbidity) ? turbidity : 0),
-              pressure: Math.max(0, Number.isFinite(pressure) ? pressure : 0),
+              turbidity: turbidity !== null ? Math.max(0, turbidity) : null,
+              pressure: pressure !== null ? Math.max(0, pressure) : null,
               filterLoad: computedLoad,
               collectionLevel: chamberLevel,
               brushActive,
@@ -185,8 +238,8 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
                   durationSec: 0,
                   avgFlow: flowRate,
                   minFlow: flowRate,
-                  avgTurbidity: turbidity,
-                  maxPressure: pressure,
+                  avgTurbidity: turbidity ?? 0,
+                  maxPressure: pressure ?? 0,
                   startLoad: computedLoad,
                   endLoad: computedLoad,
                   loadDelta: 0,
@@ -199,8 +252,13 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
               const nextAvgFlow = (openSession.avgFlow * openSession.sampleCount + flowRate) / n;
               const nextMinFlow = Math.min(openSession.minFlow, flowRate);
               const nextAvgTurb =
-                (openSession.avgTurbidity * openSession.sampleCount + turbidity) / n;
-              const nextMaxPress = Math.max(openSession.maxPressure, pressure);
+                turbidity !== null
+                  ? (openSession.avgTurbidity * openSession.sampleCount + turbidity) / n
+                  : openSession.avgTurbidity;
+              const nextMaxPress =
+                pressure !== null
+                  ? Math.max(openSession.maxPressure, pressure)
+                  : openSession.maxPressure;
               const durationSec = Math.max(
                 0,
                 Math.round((recordedAt.getTime() - openSession.startedAt.getTime()) / 1000),
@@ -302,11 +360,61 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
             }
           }
 
+          // 5. Handle hardware >= 80% clogging alert or completed brush cleaning cycle
+          const cleaningNeeded = computedLoad >= CLOGGING_BRUSH_THRESHOLD || brushActive;
+          if (cleaningNeeded) {
+            void dispatchAutomationEvent({
+              eventType: "filter_cleaning_needed",
+              accountId: unit.userId,
+              organisationId: unit.organisationId,
+              filterId: unit.id,
+              deviceId: unit.filterId,
+              payload: {
+                flowRate,
+                cloggingPercent: computedLoad,
+                brushActive,
+                hardware: "ESP8266+YF-S201",
+              },
+            }).catch(() => {});
+          }
+
+          let hardwareCleaningReportCode: string | null = null;
+          if (cleaningDone === true) {
+            try {
+              const [owner] = await db
+                .select({ email: users.email })
+                .from(users)
+                .where(eq(users.id, unit.userId))
+                .limit(1);
+              const { recordFilterCleaningEvent } = await import("@/lib/maintenance-server");
+              const minuteBucket = Math.floor(recordedAt.getTime() / 60_000);
+              const cleanRes = await recordFilterCleaningEvent({
+                userId: unit.userId,
+                userEmail: owner?.email ?? "",
+                filterDbId: unit.id,
+                eventSource: "hardware_brush_cycle",
+                idempotencyKey: `hw_${unit.id}_${minuteBucket}`,
+                notes: `ESP8266 stepper brush cycle completed at ${computedLoad.toFixed(0)}% clogging (${flowRate.toFixed(2)} L/min).`,
+                cleaningTimestamp: recordedAt,
+              });
+              if ("report" in cleanRes && cleanRes.report) {
+                hardwareCleaningReportCode = cleanRes.report.reportCode;
+              }
+            } catch {
+              hardwareCleaningReportCode = null;
+            }
+          }
+
           return Response.json(
             {
               ok: true,
               deviceId: unit.filterId,
               readingId: savedReading?.id ?? null,
+              flowRate,
+              cloggingPercent: computedLoad,
+              brushCleaningThreshold: CLOGGING_BRUSH_THRESHOLD,
+              cleaningNeeded,
+              hardwareCleaningReportCode,
               sessionId,
               sessionCompleted,
               alertsTriggered: createdAlerts,
@@ -315,7 +423,7 @@ export const Route = createFileRoute("/api/esp32/telemetry")({
             { status: 201 },
           );
         } catch (error) {
-          const msg = error instanceof Error ? error.message : "ESP32 telemetry ingest failed";
+          const msg = error instanceof Error ? error.message : "ESP8266 telemetry ingest failed";
           return Response.json({ error: msg }, { status: 500 });
         }
       },

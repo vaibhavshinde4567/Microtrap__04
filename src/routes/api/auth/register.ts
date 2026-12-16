@@ -415,6 +415,15 @@ export const Route = createFileRoute("/api/auth/register")({
             metadata: { accountCode: savedUser.accountCode, category },
           });
 
+          const { dispatchAutomationEvent } = await import("@/lib/automation");
+          void dispatchAutomationEvent({
+            eventType: "account_registered",
+            accountId: savedUser.id,
+            accountCode: savedUser.accountCode,
+            organisationCode,
+            payload: { role: category, verificationStatus: "pending_email_verification" },
+          }).catch(() => {});
+
           return Response.json(
             {
               ok: true,

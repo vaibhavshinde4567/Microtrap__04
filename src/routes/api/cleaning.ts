@@ -174,8 +174,24 @@ export const Route = createFileRoute("/api/cleaning")({
             }
           }
 
+          const reportSummary =
+            maintenanceResult &&
+            typeof maintenanceResult === "object" &&
+            "report" in maintenanceResult
+              ? ((
+                  maintenanceResult as {
+                    report?: { id?: number; reportCode?: string; reportStatus?: string } | null;
+                  }
+                ).report ?? null)
+              : null;
+
           return Response.json(
-            { record: insertedRecord[0], success: true, maintenance: maintenanceResult },
+            {
+              record: insertedRecord[0],
+              success: true,
+              maintenance: maintenanceResult,
+              report: reportSummary,
+            },
             { status: 201 },
           );
         } catch (error) {

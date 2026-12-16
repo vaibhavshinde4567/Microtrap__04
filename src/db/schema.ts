@@ -692,3 +692,83 @@ export const serviceTicketsRelations = relations(serviceTickets, ({ one }) => ({
     references: [filters.id],
   }),
 }));
+
+export const cleaningReports = pgTable(
+  "cleaning_reports",
+  {
+    id: serial("id").primaryKey(),
+    reportCode: text("report_code").notNull().unique(), // e.g. REP-2026-0001
+    cleaningEventId: text("cleaning_event_id"), // e.g. CLN-0001 or CHM-0001
+    eventType: text("event_type").default("filter_cleaning").notNull(), // 'filter_cleaning' | 'chamber_cleaning'
+    filterId: integer("filter_id")
+      .references(() => filters.id)
+      .notNull(),
+    deviceCode: text("device_code").notNull(), // e.g. DEV-001
+    accountId: integer("account_id").references(() => users.id),
+    organisationId: integer("organisation_id").references(() => manufacturerOrganisations.id),
+    governmentOrgId: integer("government_org_id").references(() => governmentOrganisations.id),
+    reportStatus: text("report_status").default("generated").notNull(), // 'generated' | 'failed' | 'retrying'
+    checksumSha256: text("checksum_sha256"),
+    pdfBase64: text("pdf_base64"),
+    storageRef: text("storage_ref"),
+    summaryData: json("summary_data").$type<Record<string, unknown>>(),
+    errorMessage: text("error_message"),
+    retryCount: integer("retry_count").default(0).notNull(),
+    version: integer("version").default(1).notNull(),
+    generatedAt: timestamp("generated_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("crpt_filter_idx").on(table.filterId),
+    index("crpt_event_idx").on(table.cleaningEventId),
+    index("crpt_account_idx").on(table.accountId),
+  ],
+);
+
+export const aiAnalyses = pgTable(
+  "ai_analyses",
+  {
+    id: serial("id").primaryKey(),
+    analysisCode: text("analysis_code").notNull().unique(), // e.g. AI-0001
+    scope: text("scope").notNull(), // 'user' | 'manufacturer' | 'government'
+    accountId: integer("account_id").references(() => users.id),
+    organisationId: integer("organisation_id").references(() => manufacturerOrganisations.id),
+    governmentOrgId: integer("government_org_id").references(() => governmentOrganisations.id),
+    filterId: integer("filter_id").references(() => filters.id),
+    status: text("status").notNull(), // 'completed' | 'insufficient_data' | 'failed'
+    modelName: text("model_name").notNull(),
+    modelVersion: text("model_version").notNull(),
+    observations: json("observations").$type<string[]>().default([]).notNull(),
+    recommendations: json("recommendations").$type<string[]>().default([]).notNull(),
+    predictions: json("predictions").$type<string[]>().default([]).notNull(),
+    summary: text("summary").notNull(),
+    dataQualityNotes: text("data_quality_notes"),
+    sourceRecordRefs: json("source_record_refs").$type<Record<string, unknown>>(),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("ai_scope_account_idx").on(table.scope, table.accountId),
+    index("ai_scope_org_idx").on(table.scope, table.organisationId),
+  ],
+);
+
+export const automationEvents = pgTable(
+  "automation_events",
+  {
+    id: serial("id").primaryKey(),
+    eventCode: text("event_code").notNull().unique(), // e.g. EVT-0001
+    eventType: text("event_type").notNull(),
+    accountId: integer("account_id").references(() => users.id),
+    organisationId: integer("organisation_id"),
+    filterId: integer("filter_id").references(() => filters.id),
+    payload: json("payload").$type<Record<string, unknown>>().notNull(),
+    processingStatus: text("processing_status").default("pending_config").notNull(), // 'sent' | 'received' | 'pending_config' | 'failed' | 'retry_scheduled'
+    httpStatus: integer("http_status"),
+    retryCount: integer("retry_count").default(0).notNull(),
+    errorMessage: text("error_message"),
+    processedAt: timestamp("processed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("ae_type_status_idx").on(table.eventType, table.processingStatus)],
+);

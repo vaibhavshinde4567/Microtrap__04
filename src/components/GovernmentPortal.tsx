@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   FileCheck2,
+  FileText,
   Globe,
   Landmark,
   Plus,
@@ -14,9 +15,11 @@ import {
 } from "lucide-react";
 import { useTelemetry } from "@/store/telemetry";
 import { authFetch } from "@/lib/firebase";
+import { AiInsightsPanel } from "@/components/AiInsightsPanel";
+import { CleaningReportsPanel } from "@/components/CleaningReportsPanel";
 import { Button } from "@/components/ui/button";
 
-type GovTab = "overview" | "manufacturers" | "officers" | "audit";
+type GovTab = "overview" | "reports" | "manufacturers" | "officers" | "audit";
 
 interface GovernmentPayload {
   organisation: {
@@ -482,6 +485,7 @@ export function GovernmentPortal() {
         {(
           [
             ["overview", "Regional Analytics", Globe],
+            ["reports", "Official PDF Reports", FileText],
             ["manufacturers", "Industrial Partners & Verification", Building2],
             ["officers", "Department Officers (RBAC)", Users],
             ["audit", "Compliance Audit Trail", FileCheck2],
@@ -597,6 +601,19 @@ export function GovernmentPortal() {
               </div>
             </div>
           </div>
+
+          <AiInsightsPanel scope="government" />
+        </div>
+      )}
+
+      {/* TAB: OFFICIAL PDF REPORTS */}
+      {data && tab === "reports" && (
+        <div className="space-y-6">
+          <CleaningReportsPanel
+            showIntegrationStatus
+            title="Official Cleaning & Recovery PDF Reports"
+            description="Authorised non-PII cleaning event PDF reports from registered MicroTrap units. Personal user PII is strictly excluded."
+          />
         </div>
       )}
 

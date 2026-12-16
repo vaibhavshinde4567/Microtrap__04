@@ -330,32 +330,37 @@ export function analyzeWashCoach(sessions: WashSessionSummary[]): WashCoachAnaly
 
 export function detectTelemetryAlerts(params: {
   flowRate: number;
-  turbidity: number;
-  pressure: number;
+  turbidity?: number | null;
+  pressure?: number | null;
   filterLoad: number;
   prevFlowRate?: number | null;
 }): DetectedAlert[] {
   const { flowRate, turbidity, pressure, filterLoad, prevFlowRate } = params;
   const alerts: DetectedAlert[] = [];
 
+  const badTurbidity =
+    turbidity !== null &&
+    turbidity !== undefined &&
+    (!Number.isFinite(turbidity) || turbidity < 0 || turbidity > 2000);
+  const badPressure =
+    pressure !== null &&
+    pressure !== undefined &&
+    (!Number.isFinite(pressure) || pressure < 0 || pressure > 150);
+
   // Sensor fault check (invalid / physically impossible readings)
   if (
     !Number.isFinite(flowRate) ||
-    !Number.isFinite(turbidity) ||
-    !Number.isFinite(pressure) ||
     !Number.isFinite(filterLoad) ||
     flowRate < 0 ||
     flowRate > 60 ||
-    turbidity < 0 ||
-    turbidity > 2000 ||
-    pressure < 0 ||
-    pressure > 150
+    badTurbidity ||
+    badPressure
   ) {
     alerts.push({
       alertType: "sensor_fault",
       severity: "critical",
       title: "Sensor reading out of range",
-      message: `Received abnormal sensor values (flow=${flowRate}, turbidity=${turbidity}, pressure=${pressure}). Inspect wiring on the ESP32 sensor harness.`,
+      message: `Received abnormal sensor values (flow=${flowRate}, turbidity=${turbidity ?? "N/A"}, pressure=${pressure ?? "N/A"}). Inspect wiring on the ESP8266 YF-S201 sensor harness.`,
     });
     return alerts;
   }

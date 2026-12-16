@@ -3,6 +3,7 @@ import { CheckCircle2, PackageCheck, RotateCcw, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTelemetry } from "@/store/telemetry";
 import { ChamberCleaningModal } from "@/components/maintenance/ChamberCleaningModal";
+import { CleaningReportsPanel } from "@/components/CleaningReportsPanel";
 
 interface CleaningStep {
   number: number;
@@ -261,8 +262,14 @@ function StepIllustration({ kind }: { kind: CleaningStep["illustration"] }) {
 }
 
 export function CleaningGuideScreen() {
-  const { activeFilter, maintenance, markFilterCleaned, confirmChamberCleaning, setActiveScreen } =
-    useTelemetry();
+  const {
+    user,
+    activeFilter,
+    maintenance,
+    markFilterCleaned,
+    confirmChamberCleaning,
+    setActiveScreen,
+  } = useTelemetry();
   const [checked, setChecked] = useState<Record<number, boolean>>({});
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -422,6 +429,8 @@ export function CleaningGuideScreen() {
           )}
         </div>
       </section>
+
+      {user && <CleaningReportsPanel refreshKey={cleanedDone ? 1 : 0} showIntegrationStatus />}
 
       {activeMaint && (
         <ChamberCleaningModal

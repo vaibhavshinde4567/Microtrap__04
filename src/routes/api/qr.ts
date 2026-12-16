@@ -175,6 +175,15 @@ export const Route = createFileRoute("/api/qr")({
                     : 404;
               return Response.json(result, { status });
             }
+            const { dispatchAutomationEvent } = await import("@/lib/automation");
+            void dispatchAutomationEvent({
+              eventType: "qr_device_claimed",
+              accountId: decoded.userId,
+              accountCode: decoded.accountCode,
+              filterId: result.filter.id,
+              deviceId: result.filter.filterId,
+              payload: { status: result.status, modelName: result.filter.modelName },
+            }).catch(() => {});
             return Response.json(result, { status: 200 });
           }
 

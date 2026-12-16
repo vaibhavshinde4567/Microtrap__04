@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useTelemetry } from "@/store/telemetry";
 import { MAINTENANCE_STATUS_PRESENTATION } from "@/lib/maintenance";
 import { ChamberCleaningModal } from "@/components/maintenance/ChamberCleaningModal";
+import { AiInsightsPanel } from "@/components/AiInsightsPanel";
 import { ProvenanceTag } from "./ProvenanceTag";
 
 const FABRICS = ["Cotton", "Polyester / Fleece", "Denim", "Mixed"] as const;
@@ -11,7 +12,7 @@ const CYCLES = ["Quick", "Normal", "Heavy", "Delicate"] as const;
 const TEMPS = ["Cold", "Warm 40°C", "Hot 60°C"] as const;
 
 export function WashCoachScreen() {
-  const { washes, washCoach, tagWash } = useTelemetry();
+  const { user, activeFilter, washes, washCoach, tagWash } = useTelemetry();
   const [drafts, setDrafts] = useState<
     Record<number, { fabric: string; cycle: string; temp: string }>
   >({});
@@ -56,6 +57,8 @@ export function WashCoachScreen() {
           filter fastest.
         </p>
       </section>
+
+      {user && <AiInsightsPanel scope="user" filterDbId={activeFilter?.id ?? null} />}
 
       {/* Coaching tips gated strictly on >= 3 tagged washes across >= 2 distinct habits */}
       <section className="rounded-2xl border bg-card p-5 shadow-soft">
