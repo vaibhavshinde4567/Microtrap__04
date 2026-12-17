@@ -95,9 +95,19 @@ export function QrCameraScanner({
         );
         return false;
       }
+      if (parsed.invalidReason) {
+        setScanError(parsed.invalidReason);
+        return false;
+      }
       setScanError(null);
+      const envPrefix =
+        parsed.environment === "TEST"
+          ? "[TEST QR] "
+          : parsed.environment === "PRODUCTION"
+            ? "[PRODUCTION QR] "
+            : "";
       setLastScannedSummary(
-        `Scanned ${parsed.deviceId ?? parsed.qrToken ?? "Filter QR"}${parsed.endpoint ? ` · ${parsed.endpoint}` : ""}`,
+        `${envPrefix}Scanned ${parsed.deviceId ?? parsed.qrToken ?? "Filter QR"}${parsed.endpoint ? ` · ${parsed.endpoint}` : ""}`,
       );
       stopCamera();
       onDetected(parsed);
@@ -278,11 +288,27 @@ export function QrCameraScanner({
           setScanError("Unable to read QR image.");
           return;
         }
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, scaled.width, scaled.height);
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         let decoded = jsQR(imageData.data, imageData.width, imageData.height, {
           inversionAttempts: "attemptBoth",
         })?.data;
+
+        // Quiet-zone padded retry for tight or borderless QR exports
+        if (!decoded) {
+          const pad = 40;
+          canvas.width = scaled.width + pad * 2;
+          canvas.height = scaled.height + pad * 2;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, pad, pad, scaled.width, scaled.height);
+          const paddedData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          decoded = jsQR(paddedData.data, paddedData.width, paddedData.height, {
+            inversionAttempts: "attemptBoth",
+          })?.data;
+        }
 
         // Center crop retry for photos where QR sticker is small in the frame
         if (!decoded && Math.min(img.width, img.height) >= 400) {
@@ -291,6 +317,8 @@ export function QrCameraScanner({
           const sy = Math.round((img.height - cropSize) / 2);
           canvas.width = 640;
           canvas.height = 640;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, 640, 640);
           ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, 640, 640);
           const cropData = ctx.getImageData(0, 0, 640, 640);
           decoded = jsQR(cropData.data, cropData.width, cropData.height, {
@@ -300,6 +328,10 @@ export function QrCameraScanner({
 
         if (!decoded && detectorRef.current) {
           try {
+            canvas.width = scaled.width;
+            canvas.height = scaled.height;
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, scaled.width, scaled.height);
             ctx.drawImage(img, 0, 0, scaled.width, scaled.height);
             const found = await detectorRef.current.detect(canvas);
             decoded = found.find((c) => c.rawValue)?.rawValue;

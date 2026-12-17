@@ -1,5 +1,5 @@
 import { and, count, desc, eq, inArray, ne } from "drizzle-orm";
-import { db } from "@/db";
+import { db, ensureFilterSensorModeColumn } from "@/db";
 import {
   accountFilters,
   auditLogs,
@@ -177,6 +177,7 @@ export function sanitizeFilterForClient(f: typeof filters.$inferSelect) {
 }
 
 export async function getUserLinkedFilters(userId: number) {
+  await ensureFilterSensorModeColumn();
   const linked = await db
     .select({
       filter: filters,
@@ -231,6 +232,7 @@ export async function ensureUserPrimaryFilter(userId: number, accountCode: strin
       deviceKeyHash: deviceKey.hash,
       deviceKeyLast4: deviceKey.last4,
       modelName: "MicroTrap Pro v2",
+      sensorMode: "flow_only",
       location: "Primary Residential Unit",
       status: "active",
       installationStatus: "installed",
@@ -256,21 +258,38 @@ export async function claimFilterForUser(params: {
   qrToken?: string | undefined;
   deviceId?: string | undefined;
   claimCode?: string | undefined;
+  environment?: string | undefined;
   location?: string | undefined;
   modelName?: string | undefined;
+  sensorMode?: string | undefined;
 }): Promise<
   | {
       ok: true;
       status: "linked" | "already_owned";
+      environment: "TEST" | "PRODUCTION";
+      isTestQr: boolean;
       filter: ReturnType<typeof sanitizeFilterForClient>;
     }
   | {
       ok: false;
-      code: "NOT_FOUND" | "QR_REVOKED" | "OWNED_BY_OTHER" | "INVALID_CLAIM_CODE";
+      code:
+        | "NOT_FOUND"
+        | "UNREGISTERED_QR"
+        | "INVALID_QR"
+        | "QR_EXPIRED"
+        | "QR_REVOKED"
+        | "OWNED_BY_OTHER"
+        | "INVALID_CLAIM_CODE";
       message: string;
+      environment: "TEST" | "PRODUCTION";
+      isTestQr: boolean;
       filterId?: string;
     }
 > {
+  await ensureFilterSensorModeColumn();
+  const { evaluateQrValidation, isValidClaimCodeFormat, isValidFilterIdFormat } =
+    await import("@/lib/qr-validation");
+
   const cleanToken = params.qrToken?.trim();
   const cleanDeviceId = params.deviceId?.trim().toUpperCase();
   const cleanClaimCode = params.claimCode?.trim().toUpperCase();
@@ -285,7 +304,7 @@ export async function claimFilterForUser(params: {
       .limit(1);
     foundFilter = byToken[0];
   }
-  if (!foundFilter && cleanClaimCode) {
+  if (!foundFilter && cleanClaimCode && isValidClaimCodeFormat(cleanClaimCode)) {
     const byClaim = await db
       .select()
       .from(filters)
@@ -293,7 +312,7 @@ export async function claimFilterForUser(params: {
       .limit(1);
     foundFilter = byClaim[0];
   }
-  if (!foundFilter && cleanDeviceId) {
+  if (!foundFilter && cleanDeviceId && isValidFilterIdFormat(cleanDeviceId)) {
     const byDev = await db
       .select()
       .from(filters)
@@ -302,78 +321,57 @@ export async function claimFilterForUser(params: {
     foundFilter = byDev[0];
   }
 
-  // If QR token was provided and doesn't match current token, check if deviceId exists (revoked QR!)
-  if (cleanToken && foundFilter && foundFilter.qrCodeToken !== cleanToken) {
+  const activeOwners = foundFilter
+    ? await db
+        .select()
+        .from(accountFilters)
+        .where(
+          and(
+            eq(accountFilters.filterId, foundFilter.id),
+            eq(accountFilters.ownershipStatus, "active"),
+          ),
+        )
+    : [];
+
+  const validation = evaluateQrValidation({
+    request: {
+      token: cleanToken,
+      deviceId: cleanDeviceId,
+      claimCode: cleanClaimCode,
+      environment: params.environment,
+      forClaim: true,
+    },
+    foundFilter,
+    activeOwnerUserIds: activeOwners.map((o) => o.userId),
+    requesterUserId: params.userId,
+  });
+
+  if (!validation.found || !foundFilter) {
     return {
       ok: false,
-      code: "QR_REVOKED",
-      message:
-        "This QR sticker token has been revoked after replacement. Scan the latest QR code on the unit.",
+      code:
+        validation.code === "INVALID_QR" || validation.code === "INVALID_CLAIM_CODE"
+          ? validation.code
+          : "NOT_FOUND",
+      message: validation.message,
+      environment: validation.environment,
+      isTestQr: validation.isTestQr,
+      ...(validation.filterId ? { filterId: validation.filterId } : {}),
+    };
+  }
+
+  if (!validation.valid) {
+    return {
+      ok: false,
+      code: validation.code === "VALID" ? "INVALID_QR" : validation.code,
+      message: validation.message,
+      environment: validation.environment,
+      isTestQr: validation.isTestQr,
       filterId: foundFilter.filterId,
     };
   }
-  if (foundFilter?.qrRevoked) {
-    return {
-      ok: false,
-      code: "QR_REVOKED",
-      message: "This QR identity has been revoked. Please request a replacement QR code.",
-      filterId: foundFilter.filterId,
-    };
-  }
 
-  // Provision a valid physical device code pattern (DEV-XXX or MT-PRO-XXX) if unclaimed & not yet in DB
-  if (!foundFilter) {
-    if (
-      cleanDeviceId &&
-      /^(DEV-\d{3,8}|MT-PRO-\d{3,8}|MT-IND-\d{3,8}|MT-\d{3,8})$/.test(cleanDeviceId)
-    ) {
-      const deviceKey = generateDeviceKey();
-      const [inserted] = await db
-        .insert(filters)
-        .values({
-          userId: params.userId,
-          filterId: cleanDeviceId,
-          qrCodeToken: cleanToken || generateQrDeviceToken(),
-          claimCode: null,
-          deviceKeyHash: deviceKey.hash,
-          deviceKeyLast4: deviceKey.last4,
-          modelName: params.modelName?.trim() || "MicroTrap Pro v2",
-          location: params.location?.trim() || "Verified QR Installation",
-          status: "active",
-          installationStatus: "installed",
-        })
-        .returning();
-      if (inserted) {
-        await db
-          .insert(accountFilters)
-          .values({ userId: params.userId, filterId: inserted.id, ownershipStatus: "active" })
-          .onConflictDoNothing();
-        return { ok: true, status: "linked", filter: sanitizeFilterForClient(inserted) };
-      }
-    }
-    return {
-      ok: false,
-      code: "NOT_FOUND",
-      message: "No Micro Trap filter matched that QR code or one-time claim code.",
-    };
-  }
-
-  // Check active ownership in accountFilters explicitly
-  const activeOwners = await db
-    .select()
-    .from(accountFilters)
-    .where(
-      and(
-        eq(accountFilters.filterId, foundFilter.id),
-        eq(accountFilters.ownershipStatus, "active"),
-      ),
-    );
-
-  const ownedByRequester =
-    activeOwners.some((o) => o.userId === params.userId) ||
-    (activeOwners.length === 0 && foundFilter.userId === params.userId);
-
-  if (ownedByRequester) {
+  if (validation.ownershipStatus === "owned_by_you") {
     await db
       .insert(accountFilters)
       .values({ userId: params.userId, filterId: foundFilter.id, ownershipStatus: "active" })
@@ -381,48 +379,34 @@ export async function claimFilterForUser(params: {
         target: [accountFilters.userId, accountFilters.filterId],
         set: { ownershipStatus: "active", linkedAt: new Date() },
       });
-    return { ok: true, status: "already_owned", filter: sanitizeFilterForClient(foundFilter) };
+    return {
+      ok: true,
+      status: "already_owned",
+      environment: validation.environment,
+      isTestQr: validation.isTestQr,
+      filter: sanitizeFilterForClient(foundFilter),
+    };
   }
 
-  const ownedByOther =
-    activeOwners.some((o) => o.userId !== params.userId) ||
-    (foundFilter.userId !== null && foundFilter.userId !== params.userId);
-
-  if (ownedByOther) {
+  if (validation.ownershipStatus === "owned_by_other") {
     return {
       ok: false,
       code: "OWNED_BY_OTHER",
-      message:
-        "This Micro Trap filter is already claimed by another account. Ask the previous owner to unpair it or submit an ownership check.",
+      message: validation.message,
+      environment: validation.environment,
+      isTestQr: validation.isTestQr,
       filterId: foundFilter.filterId,
     };
   }
 
-  // Unclaimed / previously unpaired filter: validate one-time claimCode if the unit has one
-  if (foundFilter.claimCode) {
-    const matchesClaim = cleanClaimCode && cleanClaimCode === foundFilter.claimCode.toUpperCase();
-    const matchesToken = cleanToken && cleanToken === foundFilter.qrCodeToken;
-    if (cleanClaimCode && !matchesClaim) {
-      return {
-        ok: false,
-        code: "INVALID_CLAIM_CODE",
-        message: "The one-time claim code does not match this filter unit.",
-        filterId: foundFilter.filterId,
-      };
-    }
-    if (!matchesClaim && !matchesToken) {
-      return {
-        ok: false,
-        code: "INVALID_CLAIM_CODE",
-        message:
-          "Enter the one-time claim code printed on this filter (e.g. MT-XXXX-XXXX) or scan its QR sticker.",
-        filterId: foundFilter.filterId,
-      };
-    }
-  }
-
   // Claim unit and invalidate the one-time claimCode
   const deviceKey = foundFilter.deviceKeyHash ? null : generateDeviceKey();
+  const normalizedSensorMode =
+    params.sensorMode === "multi_sensor"
+      ? "multi_sensor"
+      : params.sensorMode === "flow_only"
+        ? "flow_only"
+        : undefined;
   const [updated] = await db
     .update(filters)
     .set({
@@ -431,6 +415,7 @@ export async function claimFilterForUser(params: {
       unpairedAt: null,
       ...(deviceKey ? { deviceKeyHash: deviceKey.hash, deviceKeyLast4: deviceKey.last4 } : {}),
       ...(params.location?.trim() ? { location: params.location.trim() } : {}),
+      ...(normalizedSensorMode ? { sensorMode: normalizedSensorMode } : {}),
     })
     .where(eq(filters.id, foundFilter.id))
     .returning();
@@ -443,7 +428,24 @@ export async function claimFilterForUser(params: {
       set: { ownershipStatus: "active", linkedAt: new Date() },
     });
 
-  return { ok: true, status: "linked", filter: sanitizeFilterForClient(updated ?? foundFilter) };
+  await recordAuditLog({
+    userId: params.userId,
+    actorRole: "user",
+    action: validation.isTestQr ? "QR_TEST_CLAIM" : "QR_CLAIM",
+    resource: foundFilter.filterId,
+    metadata: {
+      environment: validation.environment,
+      isTestQr: validation.isTestQr,
+    },
+  });
+
+  return {
+    ok: true,
+    status: "linked",
+    environment: validation.environment,
+    isTestQr: validation.isTestQr,
+    filter: sanitizeFilterForClient(updated ?? foundFilter),
+  };
 }
 
 export async function unpairFilterForUser(params: {
@@ -594,6 +596,7 @@ export async function getManufacturerMembershipForUser(userId: number) {
 }
 
 export async function getManufacturerDashboardPayload(organisationId: number) {
+  await ensureFilterSensorModeColumn();
   const [orgRows, orgFactories, orgFilters, orgTickets, orgBatches, orgLabSamples, orgEmployees] =
     await Promise.all([
       db
@@ -611,7 +614,10 @@ export async function getManufacturerDashboardPayload(organisationId: number) {
           id: filters.id,
           filterId: filters.filterId,
           factoryId: filters.factoryId,
+          qrCodeToken: filters.qrCodeToken,
+          claimCode: filters.claimCode,
           modelName: filters.modelName,
+          sensorMode: filters.sensorMode,
           location: filters.location,
           status: filters.status,
           installationStatus: filters.installationStatus,

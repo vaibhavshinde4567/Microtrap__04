@@ -44,6 +44,18 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+function isClientAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError") return true;
+  const msg = error.message.toLowerCase();
+  return (
+    msg === "aborted" ||
+    msg.includes("request aborted") ||
+    msg.includes("the operation was aborted") ||
+    msg.includes("econnreset")
+  );
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
@@ -51,6 +63,9 @@ export default {
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);
     } catch (error) {
+      if (isClientAbortError(error) || request.signal?.aborted) {
+        return new Response(null, { status: 499 });
+      }
       console.error(error);
       return new Response(renderErrorPage(), {
         status: 500,

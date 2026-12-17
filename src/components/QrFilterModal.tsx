@@ -27,7 +27,13 @@ import { useTelemetry, type LinkedFilterSummary } from "@/store/telemetry";
 import { authFetch } from "@/lib/firebase";
 import { QrCameraScanner } from "@/components/QrCameraScanner";
 import { WifiHotspotGuideModal } from "@/components/WifiHotspotGuideModal";
-import { buildFilterQrStickerUrl, type ParsedFilterQr } from "@/lib/qr-parser";
+import {
+  buildCompanyFilterQrJson,
+  buildFilterQrStickerUrl,
+  COMPANY_QR_SPEC,
+  type ParsedFilterQr,
+} from "@/lib/qr-parser";
+import type { SensorMode } from "@/lib/esp32";
 
 export type FilterItem = LinkedFilterSummary;
 
@@ -51,6 +57,13 @@ export function QrFilterManager() {
   const [newLocation, setNewLocation] = useState("");
   const [claimDeviceId, setClaimDeviceId] = useState("");
   const [manualClaimCode, setManualClaimCode] = useState("");
+  const [manualQrToken, setManualQrToken] = useState("");
+  const [scannedEnvironment, setScannedEnvironment] = useState<"TEST" | "PRODUCTION" | undefined>(
+    undefined,
+  );
+  const [scannedSensorMode, setScannedSensorMode] = useState<SensorMode | undefined>(undefined);
+  const [stickerFormat, setStickerFormat] = useState<"company_json" | "url">("company_json");
+  const [copiedQrJson, setCopiedQrJson] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [tab, setTab] = useState<"scan" | "fleet">("scan");
   const [stickerEndpoint, setStickerEndpoint] = useState(settings.url);
@@ -96,6 +109,8 @@ export function QrFilterManager() {
         token: parsed.qrToken,
         deviceId: parsed.deviceId,
         claimCode: parsed.claimCode,
+        environment: parsed.environment,
+        sensorMode: parsed.sensorMode,
         endpoint: parsed.endpoint,
         wsUrl: parsed.wsUrl,
       });
@@ -107,6 +122,12 @@ export function QrFilterManager() {
 
   const handleScanAndConnect = useCallback(
     async (parsed: ParsedFilterQr) => {
+      setClaimDeviceId(parsed.deviceId ?? "");
+      setManualClaimCode(parsed.claimCode ?? "");
+      setManualQrToken(parsed.qrToken ?? "");
+      setScannedEnvironment(parsed.environment);
+      setScannedSensorMode(parsed.sensorMode);
+
       if (!user) {
         handleScannedWhileSignedOut(parsed);
         return;
@@ -121,6 +142,7 @@ export function QrFilterManager() {
         connectFilterTelemetry({
           filterDbId: activeFilterDbId ?? undefined,
           deviceId: filters.find((f) => f.id === activeFilterDbId)?.filterId,
+          sensorMode: parsed.sensorMode,
           endpoint: parsed.endpoint,
           wsUrl: parsed.wsUrl,
         });
@@ -142,6 +164,8 @@ export function QrFilterManager() {
             qrToken: parsed.qrToken,
             deviceId: parsed.deviceId,
             claimCode: parsed.claimCode,
+            ...(parsed.environment ? { environment: parsed.environment } : {}),
+            ...(parsed.sensorMode ? { sensorMode: parsed.sensorMode } : {}),
           }),
         });
         const data = (await res.json()) as {
@@ -170,12 +194,16 @@ export function QrFilterManager() {
         connectFilterTelemetry({
           filterDbId: linked.id,
           deviceId: linked.filterId,
+          sensorMode:
+            linked.sensorMode === "multi_sensor"
+              ? "multi_sensor"
+              : (parsed.sensorMode ?? "flow_only"),
           endpoint: parsed.endpoint,
           wsUrl: parsed.wsUrl,
         });
         setFeedback({
           tone: "ok",
-          text: `Paired ${linked.filterId} cleanly. Ready for live wash data.`,
+          text: `Paired ${linked.filterId} (${(linked.sensorMode ?? parsed.sensorMode) === "multi_sensor" ? "Multi-Sensor" : "Flow-Only YF-S201"}) — cloud telemetry linked.`,
         });
         await refreshSession();
       } catch {
@@ -227,6 +255,9 @@ export function QrFilterManager() {
         body: JSON.stringify({
           ...(claimDeviceId.trim() ? { filterId: claimDeviceId.trim().toUpperCase() } : {}),
           ...(manualClaimCode.trim() ? { claimCode: manualClaimCode.trim().toUpperCase() } : {}),
+          ...(manualQrToken.trim() ? { qrToken: manualQrToken.trim() } : {}),
+          ...(scannedEnvironment ? { environment: scannedEnvironment } : {}),
+          sensorMode: scannedSensorMode ?? "flow_only",
           location: newLocation || "Home Laundry Line",
           modelName: "MicroTrap Pro v2",
         }),
@@ -250,10 +281,17 @@ export function QrFilterManager() {
         connectFilterTelemetry({
           filterDbId: added.id,
           deviceId: added.filterId,
+          sensorMode:
+            added.sensorMode === "multi_sensor"
+              ? "multi_sensor"
+              : (scannedSensorMode ?? "flow_only"),
         });
         setNewLocation("");
         setClaimDeviceId("");
         setManualClaimCode("");
+        setManualQrToken("");
+        setScannedEnvironment(undefined);
+        setScannedSensorMode(undefined);
         if (data.issuedDeviceKey) {
           setIssuedDeviceKey(data.issuedDeviceKey);
         }
@@ -378,15 +416,33 @@ export function QrFilterManager() {
   const currentFilter = filters.find((f) => f.id === activeFilterDbId) || filters[0];
   const origin =
     typeof window !== "undefined" ? window.location.origin : "https://microtrap.lovable.app";
-  const qrStickerValue = currentFilter
+  const currentSensorMode: SensorMode =
+    currentFilter?.sensorMode === "multi_sensor" ? "multi_sensor" : "flow_only";
+  const companyQrJsonValue = currentFilter
+    ? buildCompanyFilterQrJson({
+        filterId: currentFilter.filterId,
+        qrToken: currentFilter.qrCodeToken,
+        claimCode: currentFilter.claimCode,
+        sensorMode: currentSensorMode,
+        modelName: currentFilter.modelName,
+        environment: "PRODUCTION",
+      })
+    : "";
+  const qrStickerUrlValue = currentFilter
     ? buildFilterQrStickerUrl(origin, {
         qrToken: currentFilter.qrCodeToken,
         deviceId: currentFilter.filterId,
+        claimCode: currentFilter.claimCode,
+        sensorMode: currentSensorMode,
         ...(includeEndpointInSticker && stickerEndpoint.trim()
           ? { endpoint: stickerEndpoint.trim() }
           : {}),
       })
     : "";
+  const qrStickerValue =
+    stickerFormat === "company_json" && !includeEndpointInSticker
+      ? companyQrJsonValue
+      : qrStickerUrlValue;
 
   return (
     <Dialog
@@ -558,23 +614,61 @@ export function QrFilterManager() {
                 <div className="space-y-4">
                   <QrCameraScanner onDetected={(parsed) => void handleScanAndConnect(parsed)} />
 
+                  {(scannedEnvironment || scannedSensorMode) && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      {scannedEnvironment && (
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-semibold uppercase ${
+                            scannedEnvironment === "TEST"
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                              : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          }`}
+                        >
+                          {scannedEnvironment === "TEST" ? "TEST QR" : "PRODUCTION QR"}
+                        </span>
+                      )}
+                      {scannedSensorMode && (
+                        <span className="inline-flex items-center rounded-full border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-0.5 font-semibold uppercase text-cyan-700 dark:text-cyan-300">
+                          {scannedSensorMode === "flow_only"
+                            ? "FLOW-ONLY (YF-S201)"
+                            : "MULTI-SENSOR"}
+                        </span>
+                      )}
+                      <span className="text-muted-foreground">
+                        {scannedEnvironment === "TEST"
+                          ? "Test payload verified through standard server checks."
+                          : "Sticker verified through server checks."}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="border-t pt-3 space-y-2">
                     <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Or Enter Filter ID & One-Time Claim Code
+                      Or Enter Filter ID, Claim Code &amp; QR Token
                     </p>
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="grid gap-2 sm:grid-cols-3">
                       <input
                         type="text"
-                        placeholder="Filter ID (e.g. DEV-002)"
+                        aria-label="Filter ID"
+                        placeholder="Filter ID (DEV-002)"
                         value={claimDeviceId}
                         onChange={(e) => setClaimDeviceId(e.target.value.toUpperCase())}
                         className="min-h-[44px] rounded-xl border bg-background px-3 py-2 font-mono text-xs"
                       />
                       <input
                         type="text"
-                        placeholder="Claim Code (MT-XXXX-XXXX)"
+                        aria-label="Claim Code"
+                        placeholder="Claim Code (MT-XXXX)"
                         value={manualClaimCode}
                         onChange={(e) => setManualClaimCode(e.target.value.toUpperCase())}
+                        className="min-h-[44px] rounded-xl border bg-background px-3 py-2 font-mono text-xs"
+                      />
+                      <input
+                        type="text"
+                        aria-label="QR Token"
+                        placeholder="QR Token (optional)"
+                        value={manualQrToken}
+                        onChange={(e) => setManualQrToken(e.target.value)}
                         className="min-h-[44px] rounded-xl border bg-background px-3 py-2 font-mono text-xs"
                       />
                     </div>
@@ -617,21 +711,78 @@ export function QrFilterManager() {
                         <span>·</span>
                         <Cpu className="h-3.5 w-3.5 text-deep" />
                         <span>{currentFilter.modelName}</span>
+                        <span>·</span>
+                        <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-cyan-700 dark:text-cyan-300">
+                          {currentSensorMode === "flow_only"
+                            ? "Flow-Only (YF-S201)"
+                            : "Multi-Sensor"}
+                        </span>
                       </div>
                       {currentFilter.deviceKeyLast4 && (
                         <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                          ESP32 Key: ••••{currentFilter.deviceKeyLast4}
+                          ESP8266 / ESP32 Key: ••••{currentFilter.deviceKeyLast4}
                         </p>
                       )}
 
                       <div className="mt-3 w-full space-y-2 rounded-xl border bg-background/80 p-2.5 text-left">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-foreground">
+                            Company QR Payload ({COMPANY_QR_SPEC.version})
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setStickerFormat("company_json")}
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                stickerFormat === "company_json"
+                                  ? "bg-primary text-primary-foreground"
+                                  : "bg-muted text-muted-foreground"
+                              }`}
+                            >
+                              JSON Sticker
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStickerFormat("url")}
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                stickerFormat === "url"
+                                  ? "bg-primary text-primary-foreground"
+                                  : "bg-muted text-muted-foreground"
+                              }`}
+                            >
+                              App URL
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <code className="flex-1 truncate rounded bg-muted/70 px-2 py-1 font-mono text-[10px] text-muted-foreground">
+                            {companyQrJsonValue}
+                          </code>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-[10px]"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(companyQrJsonValue);
+                              setCopiedQrJson(true);
+                              setTimeout(() => setCopiedQrJson(false), 1500);
+                            }}
+                          >
+                            {copiedQrJson ? (
+                              <Check className="h-3 w-3 text-leaf" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </Button>
+                        </div>
                         <label className="flex items-center gap-2 text-[11px] font-medium text-foreground">
                           <input
                             type="checkbox"
                             checked={includeEndpointInSticker}
                             onChange={(e) => setIncludeEndpointInSticker(e.target.checked)}
                           />
-                          Include local ESP32 endpoint in sticker QR
+                          Include local ESP8266 endpoint in URL sticker
                         </label>
                         {includeEndpointInSticker && (
                           <input
@@ -695,6 +846,8 @@ export function QrFilterManager() {
                             connectFilterTelemetry({
                               filterDbId: f.id,
                               deviceId: f.filterId,
+                              sensorMode:
+                                f.sensorMode === "multi_sensor" ? "multi_sensor" : "flow_only",
                             });
                             setFeedback({
                               tone: "ok",

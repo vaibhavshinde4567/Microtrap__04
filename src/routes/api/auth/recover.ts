@@ -25,6 +25,7 @@ export const Route = createFileRoute("/api/auth/recover")({
               isValidEmail,
               normalizeEmail,
             },
+            { sendOtpEmail },
             { eq },
           ] = await Promise.all([
             import("@/db"),
@@ -32,6 +33,7 @@ export const Route = createFileRoute("/api/auth/recover")({
             import("@/lib/auth-server"),
             import("@/lib/portal-data"),
             import("@/lib/security"),
+            import("@/lib/brevo-email"),
             import("drizzle-orm"),
           ]);
 
@@ -83,11 +85,23 @@ export const Route = createFileRoute("/api/auth/recover")({
               })
               .where(eq(users.id, u.id));
 
+            const mailRes = await sendOtpEmail({
+              toEmail: u.email,
+              toName: u.fullName,
+              otp,
+              purpose: "recovery",
+              accountCode: u.accountCode,
+            });
+
             return Response.json(
               {
                 ok: true,
-                message: genericMessage,
-                previewOtp: otp,
+                emailDelivered: mailRes.ok,
+                deliveryMode: mailRes.deliveryMode,
+                message: mailRes.ok
+                  ? `A 6-digit recovery OTP was sent to ${email} via Brevo.`
+                  : genericMessage,
+                ...(mailRes.deliveryMode === "dev_preview" ? { previewOtp: otp } : {}),
               },
               { status: 200 },
             );

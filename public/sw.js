@@ -34,18 +34,30 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache authenticated API calls in the SW shell cache; let offline store handle last-saved snapshot
-  if (url.pathname.startsWith("/api/")) return;
+  // Never intercept API routes or Vite dev/HMR endpoints
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/@") ||
+    url.pathname.startsWith("/src/") ||
+    url.pathname.startsWith("/node_modules/")
+  ) {
+    return;
+  }
 
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          void caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
+          if (res.ok) {
+            const copy = res.clone();
+            void caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
+          }
           return res;
         })
-        .catch(() => caches.match(req).then((cached) => cached || caches.match("/"))),
+        .catch(async () => {
+          const cached = (await caches.match(req)) || (await caches.match("/"));
+          return cached || Response.error();
+        }),
     );
     return;
   }
@@ -67,7 +79,7 @@ self.addEventListener("fetch", (event) => {
             }
             return res;
           })
-          .catch(() => cached);
+          .catch(() => cached || Response.error());
         return cached || network;
       }),
     );

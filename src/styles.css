@@ -252,3 +252,28 @@
 @utility animate-drift {
   animation: drift 4s linear infinite;
 }
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-document {
+    box-shadow: none !important;
+    border: none !important;
+  }
+}
+

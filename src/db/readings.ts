@@ -2,12 +2,12 @@ import { and, count, desc, eq } from "drizzle-orm";
 import { db } from "./index.ts";
 import { flowReadings, users } from "./schema.ts";
 import {
-  BASE_FLOW,
-  clamp,
   classify,
   computeFilterLoad,
+  computeFlowOnlyFilterLoad,
   type EspFlowSample,
   type FilterState,
+  type SensorMode,
 } from "../lib/esp32.ts";
 import { formatAccountCode, normalizeEmail } from "../lib/security.ts";
 
@@ -119,13 +119,14 @@ export async function getRecentFlowReadingsForUser(
 
     return rows.reverse().map((row) => {
       const flow = Math.max(0, row.flow);
+      const hasTurbidity = row.turbidity != null;
+      const hasPressure = row.pressure != null;
+      const sensorMode: SensorMode = hasTurbidity && hasPressure ? "multi_sensor" : "flow_only";
       const load =
         row.filterLoad ??
-        (row.turbidity != null && row.pressure != null
-          ? computeFilterLoad(flow, row.turbidity, row.pressure)
-          : flow > 0.1
-            ? clamp(((BASE_FLOW - flow) / BASE_FLOW) * 100)
-            : 0);
+        (hasTurbidity && hasPressure
+          ? computeFilterLoad(flow, row.turbidity!, row.pressure!)
+          : computeFlowOnlyFilterLoad(flow));
       const validStates: FilterState[] = [
         "IDLE",
         "NORMAL",
@@ -137,17 +138,20 @@ export async function getRecentFlowReadingsForUser(
         ? (row.state as FilterState)
         : row.brushActive
           ? "CLEANING"
-          : classify(load);
+          : flow <= 0.25 && load < 40
+            ? "IDLE"
+            : classify(load);
 
       return {
         flow,
-        ...(row.turbidity != null ? { turbidity: row.turbidity } : {}),
-        ...(row.pressure != null ? { pressure: row.pressure } : {}),
+        ...(hasTurbidity ? { turbidity: row.turbidity! } : {}),
+        ...(hasPressure ? { pressure: row.pressure! } : {}),
         filterLoad: load,
         ...(row.collectionLevel != null ? { collectionLevel: row.collectionLevel } : {}),
         brushActive: row.brushActive,
         ...(row.cleaningDone != null ? { cleaningDone: row.cleaningDone } : {}),
         state,
+        sensorMode,
         timestamp: Math.floor(row.recordedAt.getTime() / 1000),
       };
     });
@@ -163,6 +167,7 @@ export async function insertFlowReadingForUser(
   sample: {
     deviceId?: string;
     filterDbId?: number;
+    sensorMode?: SensorMode;
     flow: number;
     turbidity?: number;
     pressure?: number;
@@ -175,16 +180,22 @@ export async function insertFlowReadingForUser(
 ) {
   try {
     const user = await getOrCreateUser(uid, email);
+    const hasMulti =
+      sample.sensorMode !== "flow_only" &&
+      sample.turbidity !== undefined &&
+      sample.pressure !== undefined;
     const load =
       sample.filterLoad ??
-      (sample.turbidity !== undefined && sample.pressure !== undefined
-        ? computeFilterLoad(sample.flow, sample.turbidity, sample.pressure)
-        : sample.flow > 0.1
-          ? clamp(((BASE_FLOW - sample.flow) / BASE_FLOW) * 100)
-          : 0);
+      (hasMulti
+        ? computeFilterLoad(sample.flow, sample.turbidity!, sample.pressure!)
+        : computeFlowOnlyFilterLoad(sample.flow));
     const state =
       sample.state ??
-      (sample.brushActive ? "CLEANING" : sample.flow <= 0.1 && load < 40 ? "IDLE" : classify(load));
+      (sample.brushActive
+        ? "CLEANING"
+        : sample.flow <= 0.25 && load < 40
+          ? "IDLE"
+          : classify(load));
 
     const inserted = await db
       .insert(flowReadings)

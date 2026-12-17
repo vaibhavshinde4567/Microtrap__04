@@ -1,0 +1,164 @@
+{
+  "name": "09 - MicroTrap ESP8266 Flow Telemetry Relay",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "microtrap-esp8266-telemetry",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "ESP8266 Flow Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 320]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst body = raw.body ?? raw;\nconst headers = raw.headers ?? {};\nconst flow = Number(body.flowRate ?? body.flow ?? 0);\nconst computedLoad = typeof body.filterLoad === 'number'\n  ? body.filterLoad\n  : (flow <= 0.25 ? 0 : Math.min(100, Math.max(0, Number((((12 - flow) / 12) * 100).toFixed(1)))));\nreturn [{\n  json: {\n    deviceId: String(body.deviceId || '').trim().toUpperCase(),\n    deviceKey: headers['x-device-key'] || body.deviceKey || '',\n    n8nSecret: headers['x-n8n-secret'] || $env.N8N_SHARED_SECRET || '',\n    sensorMode: 'flow_only',\n    source: 'n8n',\n    flowRate: flow,\n    filterLoad: computedLoad,\n    chamberLevel: Number(body.chamberLevel ?? body.collectionLevel ?? 0),\n    washEvent: body.washEvent || 'sample',\n    timestamp: body.timestamp || Math.floor(Date.now() / 1000)\n  }\n}];"
+      },
+      "name": "Normalize Flow-Only Packet",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.APP_PUBLIC_URL || 'https://YOUR_MICROTRAP_DOMAIN') + '/api/esp32/telemetry' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-device-key",
+              "value": "={{ $json.deviceKey }}"
+            },
+            {
+              "name": "x-n8n-secret",
+              "value": "={{ $json.n8nSecret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ deviceId: $json.deviceId, source: 'n8n', sensorMode: 'flow_only', flowRate: $json.flowRate, filterLoad: $json.filterLoad, chamberLevel: $json.chamberLevel, washEvent: $json.washEvent, timestamp: $json.timestamp }) }}",
+        "options": {}
+      },
+      "name": "Forward to MicroTrap App API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 320]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "high-load-or-alert",
+              "leftValue": "={{ ($json.alertsTriggered && $json.alertsTriggered.length > 0) || ($json.filterLoad >= 75) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Check High Load or Alert",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [920, 320]
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "subject": "={{ 'MicroTrap Flow Alert (' + ($json.deviceId || 'DEV-001') + '): ' + ($json.state || 'FILTER FULL') }}",
+        "email": "={{ $env.ALERT_FALLBACK_EMAIL || 'alerts@microtrap.local' }}",
+        "text": "={{ 'Flow sensor reported filter load at ' + $json.filterLoad + '% (' + $json.flowRate + ' L/min). Alerts triggered: ' + (($json.alertsTriggered || []).join(', ') || 'High Load') }}"
+      },
+      "name": "Send Alert Email (SMTP / Brevo)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1160, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, relayedBy: 'n8n', deviceId: $json.deviceId, sensorMode: $json.sensorMode, filterLoad: $json.filterLoad, state: $json.state, alertsTriggered: $json.alertsTriggered || [] }) }}",
+        "options": {}
+      },
+      "name": "Respond to ESP8266",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1160, 420]
+    }
+  ],
+  "connections": {
+    "ESP8266 Flow Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Flow-Only Packet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Flow-Only Packet": {
+      "main": [
+        [
+          {
+            "node": "Forward to MicroTrap App API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forward to MicroTrap App API": {
+      "main": [
+        [
+          {
+            "node": "Check High Load or Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check High Load or Alert": {
+      "main": [
+        [
+          {
+            "node": "Send Alert Email (SMTP / Brevo)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Respond to ESP8266",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to ESP8266",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

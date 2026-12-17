@@ -11,7 +11,7 @@ export const Route = createFileRoute("/api/manufacturer-ops")({
         }
         try {
           const [
-            { db },
+            { db, ensureFilterSensorModeColumn },
             {
               collectionBatches,
               factories,
@@ -31,9 +31,12 @@ export const Route = createFileRoute("/api/manufacturer-ops")({
               getManufacturerMembershipForUser,
               linkEmployeeToOrganisation,
               recordAuditLog,
+              sanitizeFilterForClient,
             },
             {
               EMPLOYEE_ROLES,
+              generateClaimCode,
+              generateDeviceKey,
               generateOtpCode,
               generateQrDeviceToken,
               generateRecoveryCode,
@@ -47,14 +50,18 @@ export const Route = createFileRoute("/api/manufacturer-ops")({
               normalizeEmail,
               verifyAdminKeyHeader,
             },
+            { buildCompanyFilterQrJson },
             { and, eq },
           ] = await Promise.all([
             import("@/db"),
             import("@/db/schema"),
             import("@/lib/portal-data"),
             import("@/lib/security"),
+            import("@/lib/qr-parser"),
             import("drizzle-orm"),
           ]);
+
+          await ensureFilterSensorModeColumn();
 
           if (!isAllowedMutationOrigin(request)) {
             return Response.json({ error: "Invalid request origin." }, { status: 403 });
@@ -318,6 +325,10 @@ export const Route = createFileRoute("/api/manufacturer-ops")({
             }
 
             const filterId = await generateNextDeviceCode();
+            const qrCodeToken = generateQrDeviceToken();
+            const claimCode = generateClaimCode();
+            const deviceKey = generateDeviceKey();
+            const sensorMode = body["sensorMode"] === "multi_sensor" ? "multi_sensor" : "flow_only";
             const nextDue = new Date(Date.now() + 30 * 24 * 60 * 60_000);
             const [created] = await db
               .insert(filters)
@@ -326,15 +337,38 @@ export const Route = createFileRoute("/api/manufacturer-ops")({
                 organisationId: organisation.id,
                 factoryId: factory.id,
                 filterId,
-                qrCodeToken: generateQrDeviceToken(),
+                qrCodeToken,
+                claimCode,
+                deviceKeyHash: deviceKey.hash,
+                deviceKeyLast4: deviceKey.last4,
                 modelName,
+                sensorMode,
                 location,
                 status: "active",
                 installationStatus: "installed",
                 nextMaintenanceDueAt: nextDue,
               })
               .returning();
-            return Response.json({ ok: true, filter: created }, { status: 201 });
+
+            const companyQrJson = buildCompanyFilterQrJson({
+              filterId,
+              qrToken: qrCodeToken,
+              claimCode,
+              sensorMode,
+              modelName,
+              mfgCode: organisation.organisationCode,
+              environment: "PRODUCTION",
+            });
+
+            return Response.json(
+              {
+                ok: true,
+                filter: created ? sanitizeFilterForClient(created) : null,
+                companyQrJson,
+                issuedDeviceKey: deviceKey.rawKey,
+              },
+              { status: 201 },
+            );
           }
 
           if (action === "update_filter_maintenance") {

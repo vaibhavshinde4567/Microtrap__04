@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type Context,
   type ReactNode,
 } from "react";
 import { onAuthStateChanged, type User as FirebaseUser } from "firebase/auth";
@@ -17,6 +18,7 @@ import {
   type FilterState,
   type FlowReadingsResponse,
   type Reading,
+  type SensorMode,
 } from "@/lib/esp32";
 import {
   analyzeRealTimeTelemetry,
@@ -165,6 +167,7 @@ export interface LinkedFilterSummary {
   deviceKeyLast4?: string | null;
   qrRevoked?: boolean;
   modelName: string;
+  sensorMode?: SensorMode;
   location: string;
   status: string;
   installationStatus?: string;
@@ -218,6 +221,8 @@ export interface PendingQrScan {
   token?: string | undefined;
   deviceId?: string | undefined;
   claimCode?: string | undefined;
+  environment?: "TEST" | "PRODUCTION" | undefined;
+  sensorMode?: SensorMode | undefined;
   endpoint?: string | undefined;
   wsUrl?: string | undefined;
 }
@@ -225,6 +230,7 @@ export interface PendingQrScan {
 export interface ConnectFilterOptions {
   filterDbId?: number | undefined;
   deviceId?: string | undefined;
+  sensorMode?: SensorMode | undefined;
   endpoint?: string | undefined;
   wsUrl?: string | undefined;
 }
@@ -374,6 +380,7 @@ interface TelemetryContextValue {
   activeFilterDbId: number | null;
   setActiveFilterDbId: (id: number | null) => void;
   activeFilter: LinkedFilterSummary | null;
+  isFlowOnly: boolean;
   filterOnline: boolean;
   authReady: boolean;
   authModalOpen: boolean;
@@ -493,7 +500,13 @@ interface TelemetryContextValue {
   connectFilterTelemetry: (opts: ConnectFilterOptions) => void;
 }
 
-const TelemetryCtx = createContext<TelemetryContextValue | null>(null);
+const TELEMETRY_CTX_KEY = "__MICROTRAP_TELEMETRY_CTX__";
+const globalStore = globalThis as Record<string, unknown>;
+const TelemetryCtx: Context<TelemetryContextValue | null> =
+  (globalStore[TELEMETRY_CTX_KEY] as Context<TelemetryContextValue | null> | undefined) ??
+  ((globalStore[TELEMETRY_CTX_KEY] = createContext<TelemetryContextValue | null>(
+    null,
+  )) as Context<TelemetryContextValue | null>);
 const SETTINGS_KEY = "hydrofiber.settings";
 const OFFLINE_SNAPSHOT_KEY = "microtrap.offline_snapshot";
 
@@ -509,6 +522,9 @@ const emptyReading = (): Reading => ({
   brushActive: false,
   collectionLevel: 0,
   timestamp: 0,
+  sensorMode: "flow_only",
+  hasTurbiditySensor: false,
+  hasPressureSensor: false,
 });
 
 const emptyFibreBank = (): FibreBankState => ({
@@ -649,11 +665,15 @@ function buildInitialDemoMaintenance(): MaintenanceState {
 function sampleToReading(sample: EspFlowSample): Reading {
   const flow = Math.max(0, sample.flow);
   const load = sample.filterLoad ?? 0;
+  const hasTurbiditySensor = sample.turbidity != null;
+  const hasPressureSensor = sample.pressure != null;
   const turbidity = sample.turbidity ?? 0;
   const pressure = sample.pressure ?? 0;
+  const sensorMode: SensorMode =
+    sample.sensorMode ?? (hasTurbiditySensor && hasPressureSensor ? "multi_sensor" : "flow_only");
   const brushActive = Boolean(sample.brushActive);
   const state: FilterState =
-    sample.state ?? (brushActive ? "CLEANING" : flow <= 0.1 && load < 40 ? "IDLE" : "NORMAL");
+    sample.state ?? (brushActive ? "CLEANING" : flow <= 0.25 && load < 40 ? "IDLE" : "NORMAL");
 
   return {
     flow,
@@ -665,6 +685,9 @@ function sampleToReading(sample: EspFlowSample): Reading {
     ...(sample.cleaningDone !== undefined ? { cleaningDone: sample.cleaningDone } : {}),
     collectionLevel: sample.collectionLevel ?? 0,
     timestamp: sample.timestamp,
+    sensorMode,
+    hasTurbiditySensor,
+    hasPressureSensor,
   };
 }
 
@@ -1042,9 +1065,27 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     // Check URL for scanned QR code query params (?qr=...&device=...&claim=...&endpoint=...&ws=...)
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      const token = params.get("qr") || params.get("token") || undefined;
-      const deviceId = params.get("device") || params.get("id") || undefined;
-      const claimCode = params.get("claim") || params.get("claimCode") || undefined;
+      const token = params.get("qr") || params.get("token") || params.get("qr_token") || undefined;
+      const deviceId =
+        params.get("device") || params.get("filter_id") || params.get("id") || undefined;
+      const claimCode =
+        params.get("claim") || params.get("claimCode") || params.get("claim_code") || undefined;
+      const envRaw = (params.get("environment") || params.get("env") || "").trim().toUpperCase();
+      const environment: "TEST" | "PRODUCTION" | undefined =
+        envRaw === "TEST"
+          ? "TEST"
+          : envRaw === "PRODUCTION" || envRaw === "PROD"
+            ? "PRODUCTION"
+            : undefined;
+      const sensorRaw = (params.get("sensor_mode") || params.get("sensorMode") || "")
+        .trim()
+        .toLowerCase();
+      const sensorMode: SensorMode | undefined =
+        sensorRaw === "flow_only"
+          ? "flow_only"
+          : sensorRaw === "multi_sensor"
+            ? "multi_sensor"
+            : undefined;
       const endpointRaw = params.get("endpoint") || params.get("url") || undefined;
       const wsRaw = params.get("ws") || params.get("wsUrl") || undefined;
       const endpoint = endpointRaw && /^https?:\/\//i.test(endpointRaw) ? endpointRaw : undefined;
@@ -1054,6 +1095,8 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
           token,
           deviceId: deviceId?.toUpperCase(),
           claimCode: claimCode?.toUpperCase(),
+          ...(environment ? { environment } : {}),
+          ...(sensorMode ? { sensorMode } : {}),
           endpoint,
           wsUrl,
         });
@@ -1418,10 +1461,17 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
       }
 
       let alive = true;
+      let activeCtrl: AbortController | null = null;
       const pollCloud = async () => {
+        activeCtrl?.abort();
+        const ctrl = new AbortController();
+        activeCtrl = ctrl;
         try {
           const query = activeFilterDbId ? `?filterId=${activeFilterDbId}` : "";
-          const res = await authFetch(`/api/flow-readings${query}`, { cache: "no-store" });
+          const res = await authFetch(`/api/flow-readings${query}`, {
+            cache: "no-store",
+            signal: ctrl.signal,
+          });
           const data = (await res.json()) as FlowReadingsResponse;
           if (!alive) return;
 
@@ -1461,7 +1511,7 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
             setHistory([]);
           }
         } catch (err) {
-          if (!alive) return;
+          if (!alive || (err instanceof Error && err.name === "AbortError")) return;
           setStatus("disconnected");
           setLastError(err instanceof Error ? err.message : "Failed to load cloud readings");
         }
@@ -1471,6 +1521,7 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
       const id = setInterval(() => void pollCloud(), 5000);
       return () => {
         alive = false;
+        activeCtrl?.abort();
         clearInterval(id);
       };
     }
@@ -1478,6 +1529,7 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     // Live ESP32 HTTP / WebSocket polling
     let alive = true;
     let ws: WebSocket | null = null;
+    let activeEspCtrl: AbortController | null = null;
     const onSuccess = (r: Reading) => {
       if (!alive) return;
       setStatus("live");
@@ -1511,12 +1563,15 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
 
     const pollEsp = async () => {
       if (ws && ws.readyState === WebSocket.OPEN) return;
+      activeEspCtrl?.abort();
       const ctrl = new AbortController();
+      activeEspCtrl = ctrl;
       const timeout = setTimeout(() => ctrl.abort(), 1500);
       try {
         const r = await fetchReading(settings.url, ctrl.signal);
         onSuccess(r);
       } catch (err) {
+        if (!alive) return;
         const msg =
           err instanceof Error
             ? err.name === "AbortError"
@@ -1535,6 +1590,7 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     const id = setInterval(() => void pollEsp(), 1500);
     return () => {
       alive = false;
+      activeEspCtrl?.abort();
       clearInterval(id);
       ws?.close();
     };
@@ -1560,7 +1616,8 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
         id: 901,
         filterId: "DEV-DEMO-01",
         qrCodeToken: "qr_demo_01",
-        modelName: "MicroTrap Pro v2 (Demo)",
+        modelName: "MicroTrap Flow v2 (YF-S201 Demo)",
+        sensorMode: "flow_only",
         location: "Hostel Block A · Washer #1",
         status: "active",
         lastSeenAt: new Date().toISOString(),
@@ -1569,6 +1626,12 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     }
     return linkedFilters.find((f) => f.id === activeFilterDbId) ?? linkedFilters[0] ?? null;
   }, [demoMode, linkedFilters, activeFilterDbId, demoData.washes.length]);
+
+  const isFlowOnly = useMemo(() => {
+    if (activeFilter?.sensorMode) return activeFilter.sensorMode === "flow_only";
+    if (effectiveReading.sensorMode) return effectiveReading.sensorMode === "flow_only";
+    return true;
+  }, [activeFilter?.sensorMode, effectiveReading.sensorMode]);
 
   const filterOnline = useMemo(() => {
     if (demoMode) return true;
@@ -2393,8 +2456,9 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
         reading: effectiveReading,
         history: effectiveHistory,
         disconnectedError: !demoMode && status === "disconnected" ? lastError : null,
+        sensorMode: isFlowOnly ? "flow_only" : "multi_sensor",
       }),
-    [effectiveReading, effectiveHistory, demoMode, status, lastError],
+    [effectiveReading, effectiveHistory, demoMode, status, lastError, isFlowOnly],
   );
 
   const setSettings = useCallback((s: Settings) => {
@@ -2482,6 +2546,7 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
     activeFilterDbId,
     setActiveFilterDbId,
     activeFilter,
+    isFlowOnly,
     filterOnline,
     authReady,
     authModalOpen,
@@ -2559,6 +2624,10 @@ export function TelemetryProvider({ children }: { children: ReactNode }) {
   };
 
   return <TelemetryCtx.Provider value={value}>{children}</TelemetryCtx.Provider>;
+}
+
+export function useOptionalTelemetry() {
+  return useContext(TelemetryCtx);
 }
 
 export function useTelemetry() {

@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Factory,
+  FileText,
   KeyRound,
   Landmark,
   LogIn,
@@ -20,6 +21,7 @@ import {
   UserCheck,
   UserPlus,
 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/common";
 import { useTelemetry } from "@/store/telemetry";
@@ -32,13 +34,21 @@ export type PortalCategory = "user" | "manager" | "partner" | "manufacturer" | "
 
 interface QrLookupResult {
   found: boolean;
+  valid?: boolean;
+  validationStatus?: "valid" | "unregistered" | "invalid" | "expired" | "revoked";
+  code?: string;
+  environment?: "TEST" | "PRODUCTION";
+  isTestQr?: boolean;
   preProvisioned?: boolean;
   filterId: string | null;
   modelName: string | null;
+  sensorMode?: string | null;
   installationStatus: string | null;
   qrRevoked: boolean;
+  qrExpired?: boolean;
   claimCodeRequired?: boolean;
   ownershipStatus: "unclaimed" | "claimed" | "owned_by_you" | "owned_by_other";
+  message?: string;
 }
 
 interface UnifiedAuthPortalProps {
@@ -64,6 +74,10 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
   const [mode, setMode] = useState<AuthViewMode>(variant === "modal" ? "login" : "portal_home");
   const [category, setCategory] = useState<PortalCategory>("user");
   const [genericEmailLogin, setGenericEmailLogin] = useState(false);
+  const [loginMethod, setLoginMethod] = useState<"password" | "otp">("password");
+  const [loginOtp, setLoginOtp] = useState("");
+  const [loginOtpSent, setLoginOtpSent] = useState(false);
+  const [loginPreviewOtp, setLoginPreviewOtp] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -129,6 +143,10 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
   const [qrDeviceInput, setQrDeviceInput] = useState("");
   const [qrTokenInput, setQrTokenInput] = useState("");
   const [qrClaimCodeInput, setQrClaimCodeInput] = useState("");
+  const [qrEnvironment, setQrEnvironment] = useState<"TEST" | "PRODUCTION" | undefined>(undefined);
+  const [qrSensorMode, setQrSensorMode] = useState<"flow_only" | "multi_sensor" | undefined>(
+    undefined,
+  );
   const [qrLookup, setQrLookup] = useState<QrLookupResult | null>(null);
   const [transferReason, setTransferReason] = useState("");
 
@@ -154,10 +172,12 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
     claimCode?: string,
     updatePending = true,
     clearMsgs = true,
+    environmentOverride?: "TEST" | "PRODUCTION",
   ) => {
     const cleanToken = (token ?? qrTokenInput).trim();
     const cleanDevice = (deviceId ?? qrDeviceInput).trim().toUpperCase();
     const cleanClaim = (claimCode ?? qrClaimCodeInput).trim().toUpperCase();
+    const cleanEnv = environmentOverride ?? qrEnvironment;
     if (!cleanToken && !cleanDevice && !cleanClaim) return;
     setBusy(true);
     if (clearMsgs) clearFeedback();
@@ -166,6 +186,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
       if (cleanToken) qs.set("token", cleanToken);
       if (cleanDevice) qs.set("deviceId", cleanDevice);
       if (cleanClaim) qs.set("claimCode", cleanClaim);
+      if (cleanEnv) qs.set("environment", cleanEnv);
       const res = await fetch(`/api/qr?${qs.toString()}`, { credentials: "include" });
       const data = (await res.json()) as QrLookupResult & { error?: string };
       if (!res.ok) {
@@ -173,11 +194,26 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
         return;
       }
       setQrLookup(data);
-      if (updatePending) {
+      const isValidLookup =
+        data.found !== false && data.valid !== false && !data.qrRevoked && !data.qrExpired;
+      if (!isValidLookup) {
+        if (clearMsgs && data.message) {
+          setError(data.message);
+        }
+        setPendingQr(null);
+      } else if (updatePending) {
+        const inferredSensorMode =
+          data.sensorMode === "multi_sensor"
+            ? "multi_sensor"
+            : data.sensorMode === "flow_only"
+              ? "flow_only"
+              : qrSensorMode;
         setPendingQr({
           token: cleanToken || undefined,
           deviceId: data.filterId || cleanDevice || undefined,
           claimCode: cleanClaim || undefined,
+          ...(cleanEnv ? { environment: cleanEnv } : {}),
+          ...(inferredSensorMode ? { sensorMode: inferredSensorMode } : {}),
         });
       }
     } catch {
@@ -192,10 +228,19 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
     setQrDeviceInput(pendingQr.deviceId ?? "");
     setQrTokenInput(pendingQr.token ?? "");
     setQrClaimCodeInput(pendingQr.claimCode ?? "");
+    setQrEnvironment(pendingQr.environment);
+    setQrSensorMode(pendingQr.sensorMode);
     setMode("qr_scan");
-    void lookupQr(pendingQr.token, pendingQr.deviceId, pendingQr.claimCode, false);
+    void lookupQr(
+      pendingQr.token,
+      pendingQr.deviceId,
+      pendingQr.claimCode,
+      false,
+      true,
+      pendingQr.environment,
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingQr?.token, pendingQr?.deviceId, pendingQr?.claimCode, user]);
+  }, [pendingQr?.token, pendingQr?.deviceId, pendingQr?.claimCode, pendingQr?.environment, user]);
 
   const claimPendingQrNow = async () => {
     if (
@@ -211,6 +256,11 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
     setBusy(true);
     clearFeedback();
     try {
+      const effectiveEnv = pendingQr?.environment ?? qrEnvironment;
+      const effectiveSensorMode =
+        pendingQr?.sensorMode ??
+        qrSensorMode ??
+        (qrLookup?.sensorMode === "multi_sensor" ? "multi_sensor" : undefined);
       const res = await authFetch("/api/qr", {
         method: "POST",
         body: JSON.stringify({
@@ -218,6 +268,8 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
           qrToken: pendingQr?.token || qrTokenInput || undefined,
           deviceId: pendingQr?.deviceId || qrDeviceInput || undefined,
           claimCode: pendingQr?.claimCode || qrClaimCodeInput || undefined,
+          ...(effectiveEnv ? { environment: effectiveEnv } : {}),
+          ...(effectiveSensorMode ? { sensorMode: effectiveSensorMode } : {}),
           location: address || undefined,
         }),
       });
@@ -225,7 +277,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
         ok?: boolean;
         status?: string;
         message?: string;
-        filter?: { id: number; filterId: string };
+        filter?: { id: number; filterId: string; sensorMode?: string | null };
       };
       if (!res.ok) {
         setError(data.message ?? "Unable to link this filter.");
@@ -235,12 +287,17 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
           pendingQr?.claimCode || qrClaimCodeInput,
           false,
           false,
+          effectiveEnv,
         );
         return;
       }
       connectFilterTelemetry({
         filterDbId: data.filter?.id,
         deviceId: data.filter?.filterId ?? pendingQr?.deviceId,
+        sensorMode:
+          data.filter?.sensorMode === "multi_sensor"
+            ? "multi_sensor"
+            : (effectiveSensorMode ?? "flow_only"),
         endpoint: pendingQr?.endpoint,
         wsUrl: pendingQr?.wsUrl,
       });
@@ -342,6 +399,51 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
     }
   };
 
+  const requestLoginOtp = async () => {
+    if (!email.trim()) {
+      setError("Enter your registered email address first.");
+      return;
+    }
+    setBusy(true);
+    clearFeedback();
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "request_login_otp",
+          email,
+          ...(genericEmailLogin ? {} : { expectedCategory: category }),
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        verificationRequired?: boolean;
+        previewOtp?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        if (data.verificationRequired) {
+          setMode("verify");
+          setNotice(
+            "Your email is not verified yet. Enter or resend your 6-digit verification code.",
+          );
+        }
+        setError(data.error ?? "Unable to send Email OTP.");
+        return;
+      }
+      setLoginOtpSent(true);
+      setLoginPreviewOtp(data.previewOtp ?? null);
+      setNotice(data.message ?? "6-digit Email OTP sent.");
+    } catch {
+      setError("Network error while requesting Email OTP.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -352,8 +454,9 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          action: loginMethod === "otp" ? "verify_login_otp" : "password",
           email,
-          password,
+          ...(loginMethod === "otp" ? { otp: loginOtp } : { password }),
           ...(genericEmailLogin ? {} : { expectedCategory: category }),
           deviceLabel: navigator.userAgent.includes("Mobile")
             ? "Mobile Browser"
@@ -529,6 +632,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
           pendingQrToken: pendingQr?.token,
           pendingDeviceId: pendingQr?.deviceId || initialFilterId || undefined,
           pendingClaimCode: pendingQr?.claimCode || initialClaimCode || undefined,
+          pendingSensorMode: pendingQr?.sensorMode,
           location: address || companyAddress || govAddress || undefined,
         }),
       });
@@ -540,7 +644,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
         qrLinkResult?: {
           ok?: boolean;
           message?: string;
-          filter?: { id: number; filterId: string };
+          filter?: { id: number; filterId: string; sensorMode?: string | null };
         };
       };
       if (!res.ok) {
@@ -558,6 +662,10 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
         connectFilterTelemetry({
           filterDbId: data.qrLinkResult?.filter?.id,
           deviceId: data.qrLinkResult?.filter?.filterId ?? pendingQr?.deviceId,
+          sensorMode:
+            data.qrLinkResult?.filter?.sensorMode === "multi_sensor"
+              ? "multi_sensor"
+              : (pendingQr?.sensorMode ?? "flow_only"),
           endpoint: pendingQr?.endpoint,
           wsUrl: pendingQr?.wsUrl,
         });
@@ -748,6 +856,13 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
                 <QrCode className="h-4 w-4" />
                 Scan Filter QR
               </Button>
+              <Link
+                to="/feature-report"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/20 bg-white/[0.06] px-3 text-xs font-semibold text-slate-200 hover:bg-white/15"
+              >
+                <FileText className="h-4 w-4 text-cyan-300" />
+                Feature Report (PDF)
+              </Link>
               <Button
                 type="button"
                 onClick={() => setDemoMode(true)}
@@ -760,34 +875,40 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
           </div>
         )}
 
-        {/* Pending QR Notice */}
-        {(pendingQr?.deviceId || pendingQr?.token || pendingQr?.claimCode) && (
-          <div
-            className={`rounded-2xl border p-3.5 text-xs ${
-              isDarkPage
-                ? "border-cyan-400/40 bg-cyan-500/10 text-cyan-100"
-                : "border-primary/40 bg-primary/5"
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 font-semibold text-cyan-400">
-                <QrCode className="h-4 w-4" />
-                Scanned Filter Ready: {pendingQr.deviceId || pendingQr.claimCode || "QR Sticker"}
-              </span>
-              {user && (
-                <Button size="sm" onClick={() => void claimPendingQrNow()} disabled={busy}>
-                  Pair to My Account
-                </Button>
+        {/* Pending QR Notice (only when valid/ready) */}
+        {(pendingQr?.deviceId || pendingQr?.token || pendingQr?.claimCode) &&
+          (!qrLookup ||
+            (qrLookup.found &&
+              qrLookup.valid !== false &&
+              !qrLookup.qrRevoked &&
+              !qrLookup.qrExpired)) && (
+            <div
+              className={`rounded-2xl border p-3.5 text-xs ${
+                isDarkPage
+                  ? "border-cyan-400/40 bg-cyan-500/10 text-cyan-100"
+                  : "border-primary/40 bg-primary/5"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold text-cyan-400">
+                  <QrCode className="h-4 w-4" />
+                  {pendingQr.environment === "TEST" ? "[TEST QR] " : ""}
+                  Scanned Filter Ready: {pendingQr.deviceId || pendingQr.claimCode || "QR Sticker"}
+                </span>
+                {user && (
+                  <Button size="sm" onClick={() => void claimPendingQrNow()} disabled={busy}>
+                    Pair to My Account
+                  </Button>
+                )}
+              </div>
+              {!user && (
+                <p className="mt-1 opacity-85">
+                  Sign in or create a User account below — this filter unit will pair automatically
+                  after verification.
+                </p>
               )}
             </div>
-            {!user && (
-              <p className="mt-1 opacity-85">
-                Sign in or create a User account below — this filter unit will pair automatically
-                after verification.
-              </p>
-            )}
-          </div>
-        )}
+          )}
 
         {/* PORTAL HOME: 3 DEDICATED ACCOUNT-TYPE CARDS */}
         {mode === "portal_home" && (
@@ -1112,7 +1233,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
             {/* LOGIN */}
             {mode === "login" && (
               <form onSubmit={(e) => void handleLogin(e)} className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-bold">
                     {genericEmailLogin
                       ? "Login Using Registered Email (Auto Role Routing)"
@@ -1127,38 +1248,137 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
                   </button>
                 </div>
 
+                {/* Password vs Brevo Email OTP toggle */}
+                <div
+                  className={`grid grid-cols-2 gap-1.5 rounded-xl p-1 text-xs font-semibold ${
+                    isDarkPage ? "bg-slate-950/60 border border-white/10" : "bg-muted"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod("password");
+                      clearFeedback();
+                    }}
+                    className={`rounded-lg py-1.5 transition ${
+                      loginMethod === "password"
+                        ? isDarkPage
+                          ? "bg-cyan-500 text-slate-950"
+                          : "bg-card text-foreground shadow-sm"
+                        : isDarkPage
+                          ? "text-slate-300 hover:text-white"
+                          : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Password Sign-In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod("otp");
+                      clearFeedback();
+                    }}
+                    className={`rounded-lg py-1.5 transition ${
+                      loginMethod === "otp"
+                        ? isDarkPage
+                          ? "bg-cyan-500 text-slate-950"
+                          : "bg-card text-foreground shadow-sm"
+                        : isDarkPage
+                          ? "text-slate-300 hover:text-white"
+                          : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Email OTP Sign-In
+                  </button>
+                </div>
+
                 <div>
                   <label className={labelCls}>Registered Email Address</label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    className={inputCls}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Password</label>
-                  <div className="relative">
+                  <div className={loginMethod === "otp" ? "mt-1 flex gap-2" : ""}>
                     <input
-                      type={showPassword ? "text" : "password"}
+                      type="email"
                       required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter password"
-                      className={`${inputCls} pr-10`}
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      className={
+                        loginMethod === "otp"
+                          ? isDarkPage
+                            ? "flex-1 rounded-xl border border-cyan-400/20 bg-slate-950/70 px-3 py-2 text-sm text-white placeholder:text-slate-400 focus:border-cyan-400 focus:outline-none"
+                            : "flex-1 rounded-xl border bg-background px-3 py-2 text-sm text-foreground"
+                          : inputCls
+                      }
                     />
-                    <button
-                      type="button"
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                      onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
+                    {loginMethod === "otp" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void requestLoginOtp()}
+                        className={
+                          isDarkPage
+                            ? "border-cyan-400/35 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25"
+                            : ""
+                        }
+                      >
+                        {loginOtpSent ? "Resend OTP" : "Send Login OTP"}
+                      </Button>
+                    )}
                   </div>
                 </div>
+
+                {loginMethod === "password" ? (
+                  <div>
+                    <label className={labelCls}>Password</label>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Enter password"
+                        className={`${inputCls} pr-10`}
+                      />
+                      <button
+                        type="button"
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {loginPreviewOtp && (
+                      <div className="rounded-xl border border-cyan-400/30 bg-cyan-500/10 p-3 text-xs">
+                        Sandbox Email Preview OTP (configure <code>BREVO_API_KEY</code> for live
+                        email):{" "}
+                        <span className="font-mono text-sm font-bold text-cyan-400">
+                          {loginPreviewOtp}
+                        </span>
+                      </div>
+                    )}
+                    <div>
+                      <label className={labelCls}>6-Digit Email Sign-In OTP</label>
+                      <input
+                        type="text"
+                        required
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={loginOtp}
+                        onChange={(e) => setLoginOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                        placeholder="Enter 6-digit OTP from inbox"
+                        className={`${inputCls} font-mono tracking-[0.2em]`}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                   <button
@@ -1195,7 +1415,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
                     }
                   >
                     <LogIn className="h-4 w-4" />
-                    Sign In
+                    {loginMethod === "otp" ? "Verify OTP & Sign In" : "Sign In"}
                   </Button>
                   {category !== "government" && category !== "manufacturer" && (
                     <Button
@@ -1934,22 +2154,76 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
                   compact
                   tone={isDarkPage ? "dark" : "auto"}
                   onDetected={(parsed: ParsedFilterQr) => {
-                    if (parsed.deviceId) setQrDeviceInput(parsed.deviceId);
-                    if (parsed.qrToken) setQrTokenInput(parsed.qrToken);
-                    if (parsed.claimCode) setQrClaimCodeInput(parsed.claimCode);
+                    setQrDeviceInput(parsed.deviceId ?? "");
+                    setQrTokenInput(parsed.qrToken ?? "");
+                    setQrClaimCodeInput(parsed.claimCode ?? "");
+                    setQrEnvironment(parsed.environment);
+                    setQrSensorMode(parsed.sensorMode);
                     setPendingQr({
                       token: parsed.qrToken,
                       deviceId: parsed.deviceId,
                       claimCode: parsed.claimCode,
+                      environment: parsed.environment,
+                      sensorMode: parsed.sensorMode,
                       endpoint: parsed.endpoint,
                       wsUrl: parsed.wsUrl,
                     });
-                    void lookupQr(parsed.qrToken, parsed.deviceId, parsed.claimCode, false);
+                    void lookupQr(
+                      parsed.qrToken,
+                      parsed.deviceId,
+                      parsed.claimCode,
+                      false,
+                      true,
+                      parsed.environment,
+                    );
                   }}
                 />
+                {(qrEnvironment ||
+                  qrLookup?.environment ||
+                  qrSensorMode ||
+                  qrLookup?.sensorMode) && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    {(qrEnvironment || qrLookup?.environment) && (
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-semibold uppercase tracking-wide ${
+                          (qrEnvironment ?? qrLookup?.environment) === "TEST"
+                            ? isDarkPage
+                              ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
+                              : "border-amber-500/40 bg-amber-50 text-amber-800"
+                            : isDarkPage
+                              ? "border-cyan-400/40 bg-cyan-500/10 text-cyan-300"
+                              : "border-emerald-500/30 bg-emerald-50 text-emerald-800"
+                        }`}
+                      >
+                        {(qrEnvironment ?? qrLookup?.environment) === "TEST"
+                          ? "TEST QR"
+                          : "PRODUCTION QR"}
+                      </span>
+                    )}
+                    {(qrSensorMode || qrLookup?.sensorMode) && (
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-semibold uppercase tracking-wide ${
+                          isDarkPage
+                            ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-300"
+                            : "border-cyan-500/40 bg-cyan-50 text-cyan-800"
+                        }`}
+                      >
+                        {(qrSensorMode ?? qrLookup?.sensorMode) === "multi_sensor"
+                          ? "MULTI-SENSOR"
+                          : "FLOW-ONLY (YF-S201)"}
+                      </span>
+                    )}
+                    {(qrEnvironment ?? qrLookup?.environment) === "TEST" && (
+                      <span className={isDarkPage ? "text-slate-400" : "text-muted-foreground"}>
+                        Validated against registered database records (no bypass).
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div className="grid gap-2 sm:grid-cols-3">
                   <input
                     type="text"
+                    aria-label="Filter ID"
                     value={qrDeviceInput}
                     onChange={(e) => setQrDeviceInput(e.target.value.toUpperCase())}
                     placeholder="Filter ID (DEV-001)"
@@ -1957,6 +2231,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
                   />
                   <input
                     type="text"
+                    aria-label="Claim Code"
                     value={qrClaimCodeInput}
                     onChange={(e) => setQrClaimCodeInput(e.target.value.toUpperCase())}
                     placeholder="Claim Code (MT-XXXX)"
@@ -1964,6 +2239,7 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
                   />
                   <input
                     type="text"
+                    aria-label="QR Token"
                     value={qrTokenInput}
                     onChange={(e) => setQrTokenInput(e.target.value)}
                     placeholder="QR Token (optional)"
@@ -2003,13 +2279,32 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
 
                 {qrLookup && (
                   <div className="rounded-2xl border border-white/15 bg-black/20 p-4 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-sm font-bold">
                         {qrLookup.filterId ?? "Unknown Unit"}
                       </span>
-                      <span className="rounded-full border px-2.5 py-0.5 font-semibold uppercase">
-                        {qrLookup.qrRevoked ? "QR REVOKED" : qrLookup.ownershipStatus}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                            qrLookup.environment === "TEST"
+                              ? "border-amber-400/50 bg-amber-500/15 text-amber-300"
+                              : "border-cyan-400/40 bg-cyan-500/10 text-cyan-300"
+                          }`}
+                        >
+                          {qrLookup.environment === "TEST" ? "TEST" : "PRODUCTION"}
+                        </span>
+                        <span className="rounded-full border px-2.5 py-0.5 font-semibold uppercase">
+                          {qrLookup.qrRevoked || qrLookup.validationStatus === "revoked"
+                            ? "QR REVOKED"
+                            : qrLookup.qrExpired || qrLookup.validationStatus === "expired"
+                              ? "QR EXPIRED"
+                              : qrLookup.validationStatus === "invalid"
+                                ? "INVALID QR"
+                                : !qrLookup.found || qrLookup.validationStatus === "unregistered"
+                                  ? "UNREGISTERED QR"
+                                  : qrLookup.ownershipStatus}
+                        </span>
+                      </div>
                     </div>
                     {qrLookup.modelName && (
                       <p className="opacity-80">
@@ -2017,10 +2312,25 @@ export function UnifiedAuthPortal({ variant = "page", onSuccessClose }: UnifiedA
                       </p>
                     )}
 
-                    {qrLookup.qrRevoked ? (
+                    {qrLookup.qrRevoked || qrLookup.validationStatus === "revoked" ? (
                       <p className="text-red-400">
-                        This QR code was revoked after replacement. Scan the latest sticker on the
-                        unit or sign in to view your unit.
+                        {qrLookup.message ??
+                          "This QR code was revoked after replacement. Scan the latest sticker on the unit or sign in to view your unit."}
+                      </p>
+                    ) : qrLookup.qrExpired || qrLookup.validationStatus === "expired" ? (
+                      <p className="text-red-400">
+                        {qrLookup.message ??
+                          "This QR code has expired. Issue a replacement QR sticker for the filter unit."}
+                      </p>
+                    ) : qrLookup.validationStatus === "invalid" ? (
+                      <p className="text-red-400">
+                        {qrLookup.message ??
+                          "Invalid QR payload or claim code. Check the sticker details and try again."}
+                      </p>
+                    ) : !qrLookup.found || qrLookup.validationStatus === "unregistered" ? (
+                      <p className="text-red-400">
+                        {qrLookup.message ??
+                          "Unregistered QR code: No registered MicroTrap filter matched this QR."}
                       </p>
                     ) : !user ? (
                       <div className="flex flex-wrap gap-2 pt-2">

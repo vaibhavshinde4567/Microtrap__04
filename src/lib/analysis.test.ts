@@ -83,4 +83,35 @@ describe("real-time telemetry analysis", () => {
     expect(res.cleaningStatus).toBe("Cleaning Done");
     expect(res.insights.some((i) => i.id === "flow-recovered")).toBe(true);
   });
+
+  it("omits peakTurbidity and peakPressure in flow_only sensor mode", () => {
+    const flowOnlyReading: Reading = {
+      flow: 6.4,
+      turbidity: 0,
+      pressure: 0,
+      filterLoad: 47,
+      state: "CLEAN SOON",
+      brushActive: false,
+      collectionLevel: 28,
+      timestamp: 1710000300,
+      sensorMode: "flow_only",
+      hasTurbiditySensor: false,
+      hasPressureSensor: false,
+    };
+
+    const res = analyzeRealTimeTelemetry({
+      reading: flowOnlyReading,
+      sensorMode: "flow_only",
+      history: [
+        { t: 1710000290000, label: "10:02:00", flow: 8.8, turbidity: 0, pressure: 0, load: 27 },
+        { t: 1710000300000, label: "10:02:10", flow: 6.4, turbidity: 0, pressure: 0, load: 47 },
+      ],
+    });
+
+    expect(res.sensorMode).toBe("flow_only");
+    expect(res.peakTurbidity).toBeNull();
+    expect(res.peakPressure).toBeNull();
+    expect(res.insights.some((i) => i.id === "turb-high" || i.id === "press-high")).toBe(false);
+    expect(res.insights.some((i) => i.id === "load-soon")).toBe(true);
+  });
 });

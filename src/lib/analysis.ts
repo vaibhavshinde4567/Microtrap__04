@@ -1,4 +1,4 @@
-import { BASE_FLOW, type Reading } from "./esp32.ts";
+import { BASE_FLOW, type Reading, type SensorMode } from "./esp32.ts";
 
 export type Severity = "info" | "warning" | "critical";
 
@@ -18,6 +18,8 @@ export interface TelemetryPoint {
   load: number;
   brushActive?: boolean;
   cleaningDone?: boolean;
+  hasTurbidity?: boolean;
+  hasPressure?: boolean;
 }
 
 export interface RealTimeInsight {
@@ -37,6 +39,7 @@ export interface RealTimeAnalysis {
   flowDelta: number | null;
   peakTurbidity: number | null;
   peakPressure: number | null;
+  sensorMode: SensorMode;
   analyzedAt: number | null;
 }
 
@@ -44,8 +47,14 @@ export function analyzeRealTimeTelemetry(input: {
   reading: Reading;
   history: TelemetryPoint[];
   disconnectedError?: string | null;
+  sensorMode?: SensorMode;
 }): RealTimeAnalysis {
   const { reading, history, disconnectedError } = input;
+  const isFlowOnly =
+    input.sensorMode === "flow_only" ||
+    reading.sensorMode === "flow_only" ||
+    (reading.hasTurbiditySensor === false && reading.hasPressureSensor === false);
+  const resolvedSensorMode: SensorMode = isFlowOnly ? "flow_only" : "multi_sensor";
   const hasRealData = history.length > 0 || reading.timestamp > 0;
 
   if (!hasRealData) {
@@ -53,7 +62,7 @@ export function analyzeRealTimeTelemetry(input: {
       cleaningDone: null,
       cleaningStatus: "Waiting for Data",
       summary:
-        "No real-time ESP32 or cloud sensor readings received yet. Connect your ESP32 or select Cloud Sync.",
+        "No real-time ESP8266 / ESP32 or cloud flow-sensor readings received yet. Pair via QR or connect Cloud Sync.",
       insights: disconnectedError
         ? [{ id: "conn-err", message: disconnectedError, severity: "warning" }]
         : [],
@@ -63,6 +72,7 @@ export function analyzeRealTimeTelemetry(input: {
       flowDelta: null,
       peakTurbidity: null,
       peakPressure: null,
+      sensorMode: resolvedSensorMode,
       analyzedAt: null,
     };
   }
@@ -75,12 +85,15 @@ export function analyzeRealTimeTelemetry(input: {
       : Number(reading.flow.toFixed(2));
   const prevSample = window.length >= 2 ? window[window.length - 2] : undefined;
   const flowDelta = prevSample ? Number((reading.flow - prevSample.flow).toFixed(2)) : null;
-  const peakTurbidity =
-    window.length > 0
+
+  const peakTurbidity = isFlowOnly
+    ? null
+    : window.length > 0
       ? Math.round(Math.max(...window.map((p) => p.turbidity), reading.turbidity))
       : Math.round(reading.turbidity);
-  const peakPressure =
-    window.length > 0
+  const peakPressure = isFlowOnly
+    ? null
+    : window.length > 0
       ? Number(Math.max(...window.map((p) => p.pressure), reading.pressure).toFixed(1))
       : Number(reading.pressure.toFixed(1));
 
@@ -160,7 +173,7 @@ export function analyzeRealTimeTelemetry(input: {
     });
   }
 
-  if (reading.turbidity >= 170) {
+  if (!isFlowOnly && reading.turbidity >= 170) {
     insights.push({
       id: "turb-high",
       message: `High turbidity reading (${reading.turbidity.toFixed(0)} NTU >= 170 NTU threshold).`,
@@ -168,7 +181,7 @@ export function analyzeRealTimeTelemetry(input: {
     });
   }
 
-  if (reading.pressure >= 19) {
+  if (!isFlowOnly && reading.pressure >= 19) {
     insights.push({
       id: "press-high",
       message: `Elevated back-pressure (${reading.pressure.toFixed(1)} kPa >= 19 kPa threshold).`,
@@ -210,6 +223,7 @@ export function analyzeRealTimeTelemetry(input: {
     flowDelta,
     peakTurbidity,
     peakPressure,
+    sensorMode: resolvedSensorMode,
     analyzedAt: latestTs,
   };
 }

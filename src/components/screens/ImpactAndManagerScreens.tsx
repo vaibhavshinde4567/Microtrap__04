@@ -18,7 +18,7 @@ import { useAppLocale } from "@/lib/i18n";
 import { ProvenanceTag } from "./ProvenanceTag";
 
 export function ImpactScreen() {
-  const { user, demoMode, fibreBank, washes, activeFilter } = useTelemetry();
+  const { user, demoMode, fibreBank, washes, activeFilter, isFlowOnly } = useTelemetry();
   const { t } = useAppLocale();
   const [shareNote, setShareNote] = useState<string | null>(null);
 
@@ -213,7 +213,8 @@ export function ImpactScreen() {
             <p>{t("noEfficiencyClaim")}</p>
             <div className="flex flex-wrap gap-4 pt-1">
               <span>
-                Flow / Turbidity / Scale Weight: <ProvenanceTag type="Measured" />
+                {isFlowOnly ? "Flow Rate / Scale Weight:" : "Flow / Turbidity / Scale Weight:"}{" "}
+                <ProvenanceTag type="Measured" />
               </span>
               <span>
                 Mesh Load / Washes Remaining: <ProvenanceTag type="Estimated" />

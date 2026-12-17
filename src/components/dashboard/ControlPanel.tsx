@@ -4,8 +4,16 @@ import { useTelemetry } from "@/store/telemetry";
 import { cn } from "@/lib/utils";
 
 export function ControlPanel() {
-  const { settings, setSettings, status, lastError, refreshNow, clearHistory, history } =
-    useTelemetry();
+  const {
+    settings,
+    setSettings,
+    status,
+    lastError,
+    refreshNow,
+    clearHistory,
+    history,
+    isFlowOnly,
+  } = useTelemetry();
 
   return (
     <div className="space-y-4">
@@ -13,7 +21,7 @@ export function ControlPanel() {
         {(
           [
             { id: "cloudsql", label: "Cloud Sync", icon: Cloud },
-            { id: "live", label: "Live ESP32", icon: Radio },
+            { id: "live", label: "Live ESP8266", icon: Radio },
           ] as const
         ).map(({ id, label, icon: Icon }) => (
           <button
@@ -57,8 +65,12 @@ export function ControlPanel() {
           <span className="font-mono font-medium">&lt; 7.2 L/min</span>
         </div>
         <div className="flex justify-between">
-          <span className="text-muted-foreground">Turbidity / Pressure alert</span>
-          <span className="font-mono font-medium">170 NTU · 19 kPa</span>
+          <span className="text-muted-foreground">
+            {isFlowOnly ? "Sensor hardware mode" : "Turbidity / Pressure alert"}
+          </span>
+          <span className="font-mono font-medium">
+            {isFlowOnly ? "Flow Only (YF-S201)" : "170 NTU · 19 kPa"}
+          </span>
         </div>
         <div className="flex justify-between">
           <span className="text-muted-foreground">Samples buffered</span>

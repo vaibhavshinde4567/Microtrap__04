@@ -103,14 +103,18 @@ export function Leds({ state }: { state: FilterState }) {
 }
 
 export function Oled() {
-  const { reading } = useTelemetry();
+  const { reading, isFlowOnly } = useTelemetry();
   return (
     <div
       className="min-w-[150px] rounded-md border-2 border-foreground/20 bg-oled px-3 py-2 font-mono text-[11px] leading-tight text-oled-text shadow-inner"
       aria-label="OLED display"
     >
       <div>FLOW {reading.flow.toFixed(1)} L/m</div>
-      <div>TURB {reading.turbidity.toFixed(0)} NTU</div>
+      <div>
+        {isFlowOnly
+          ? `LOAD ${reading.filterLoad.toFixed(0)}% CH ${reading.collectionLevel.toFixed(0)}%`
+          : `TURB ${reading.turbidity.toFixed(0)} NTU`}
+      </div>
       <div className="font-bold">{stateMeta[reading.state].oled}</div>
     </div>
   );

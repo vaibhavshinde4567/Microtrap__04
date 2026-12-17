@@ -246,6 +246,7 @@ export function AlertsScreen() {
     postponeChamberReminder,
     dismissChamberReminder,
     setActiveScreen,
+    isFlowOnly,
   } = useTelemetry();
   const [modalTarget, setModalTarget] = useState<{
     filterDbId: number;
@@ -406,7 +407,9 @@ export function AlertsScreen() {
           <CheckCircle2 className="mx-auto h-10 w-10 text-leaf" />
           <p className="mt-3 text-base font-bold text-foreground">All clear — no active alerts</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Your filter flow, pressure, turbidity, chamber status, and device heartbeat are normal.
+            {isFlowOnly
+              ? "Your inline flow rate, estimated mesh load, chamber schedule, and device heartbeat are normal."
+              : "Your filter flow, pressure, turbidity, chamber status, and device heartbeat are normal."}
           </p>
         </div>
       ) : (

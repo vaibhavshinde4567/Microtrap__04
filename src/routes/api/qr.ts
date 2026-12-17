@@ -5,18 +5,27 @@ export const Route = createFileRoute("/api/qr")({
     handlers: {
       GET: async ({ request }) => {
         try {
-          const [{ db }, { accountFilters, filters }, { verifyBearerRequest }, { and, eq }] =
-            await Promise.all([
-              import("@/db"),
-              import("@/db/schema"),
-              import("@/lib/auth-server"),
-              import("drizzle-orm"),
-            ]);
+          const [
+            { db, ensureFilterSensorModeColumn },
+            { accountFilters, filters },
+            { verifyBearerRequest },
+            { evaluateQrValidation, isValidClaimCodeFormat, isValidFilterIdFormat },
+            { and, eq },
+          ] = await Promise.all([
+            import("@/db"),
+            import("@/db/schema"),
+            import("@/lib/auth-server"),
+            import("@/lib/qr-validation"),
+            import("drizzle-orm"),
+          ]);
+
+          await ensureFilterSensorModeColumn();
 
           const url = new URL(request.url);
           const token = url.searchParams.get("token")?.trim() ?? "";
           const deviceId = url.searchParams.get("deviceId")?.trim().toUpperCase() ?? "";
           const claimCode = url.searchParams.get("claimCode")?.trim().toUpperCase() ?? "";
+          const environment = url.searchParams.get("environment")?.trim().toUpperCase() ?? "";
 
           if (!token && !deviceId && !claimCode) {
             return Response.json(
@@ -36,7 +45,7 @@ export const Route = createFileRoute("/api/qr")({
               .limit(1);
             found = byToken[0];
           }
-          if (!found && claimCode) {
+          if (!found && claimCode && isValidClaimCodeFormat(claimCode)) {
             const byClaim = await db
               .select()
               .from(filters)
@@ -44,7 +53,7 @@ export const Route = createFileRoute("/api/qr")({
               .limit(1);
             found = byClaim[0];
           }
-          if (!found && deviceId) {
+          if (!found && deviceId && isValidFilterIdFormat(deviceId)) {
             const byDevice = await db
               .select()
               .from(filters)
@@ -53,61 +62,35 @@ export const Route = createFileRoute("/api/qr")({
             found = byDevice[0];
           }
 
-          if (!found) {
-            const canPreProvision = /^(DEV-\d{3,8}|MT-PRO-\d{3,8}|MT-IND-\d{3,8}|MT-\d{3,8})$/.test(
+          const activeOwners = found
+            ? await db
+                .select({ userId: accountFilters.userId })
+                .from(accountFilters)
+                .where(
+                  and(
+                    eq(accountFilters.filterId, found.id),
+                    eq(accountFilters.ownershipStatus, "active"),
+                  ),
+                )
+            : [];
+
+          const validation = evaluateQrValidation({
+            request: {
+              token,
               deviceId,
-            );
-            return Response.json(
-              {
-                found: canPreProvision,
-                preProvisioned: canPreProvision,
-                filterId: canPreProvision ? deviceId : null,
-                modelName: canPreProvision ? "MicroTrap Pro v2" : null,
-                installationStatus: canPreProvision ? "awaiting_claim" : null,
-                qrRevoked: false,
-                claimCodeRequired: false,
-                ownershipStatus: "unclaimed",
-              },
-              { status: 200 },
-            );
-          }
-
-          // Check if token provided was revoked (mismatch on known device)
-          const tokenMismatch = Boolean(token && found.qrCodeToken !== token);
-          const activeOwners = await db
-            .select({ userId: accountFilters.userId })
-            .from(accountFilters)
-            .where(
-              and(
-                eq(accountFilters.filterId, found.id),
-                eq(accountFilters.ownershipStatus, "active"),
-              ),
-            );
-
-          const hasOwner = activeOwners.length > 0 || found.userId !== null;
-          let ownershipStatus: "unclaimed" | "claimed" | "owned_by_you" | "owned_by_other" =
-            "unclaimed";
-          if (hasOwner) {
-            if (authCtx) {
-              const isMine =
-                activeOwners.some((o) => o.userId === authCtx.userId) ||
-                found.userId === authCtx.userId;
-              ownershipStatus = isMine ? "owned_by_you" : "owned_by_other";
-            } else {
-              ownershipStatus = "claimed";
-            }
-          }
+              claimCode,
+              environment,
+              forClaim: false,
+            },
+            foundFilter: found,
+            activeOwnerUserIds: activeOwners.map((o) => o.userId),
+            requesterUserId: authCtx?.userId ?? null,
+          });
 
           return Response.json(
             {
-              found: true,
+              ...validation,
               preProvisioned: false,
-              filterId: found.filterId,
-              modelName: found.modelName,
-              installationStatus: found.installationStatus,
-              qrRevoked: found.qrRevoked || tokenMismatch,
-              claimCodeRequired: Boolean(found.claimCode) && !hasOwner,
-              ownershipStatus,
             },
             { status: 200, headers: { "Cache-Control": "no-store" } },
           );
@@ -131,14 +114,16 @@ export const Route = createFileRoute("/api/qr")({
             qrToken?: string;
             deviceId?: string;
             claimCode?: string;
+            environment?: string;
             filterDbId?: number;
             location?: string;
             modelName?: string;
+            sensorMode?: string;
             reason?: string;
           };
 
           const [
-            { db },
+            { db, ensureFilterSensorModeColumn },
             { accountFilters, accountRecoveryLogs, filters, serviceTickets },
             { claimFilterForUser, recordAuditLog, sanitizeFilterForClient, unpairFilterForUser },
             { generateQrDeviceToken, isAllowedMutationOrigin },
@@ -150,6 +135,8 @@ export const Route = createFileRoute("/api/qr")({
             import("@/lib/security"),
             import("drizzle-orm"),
           ]);
+
+          await ensureFilterSensorModeColumn();
 
           if (!isAllowedMutationOrigin(request)) {
             return Response.json({ error: "Invalid request origin." }, { status: 403 });
@@ -163,16 +150,22 @@ export const Route = createFileRoute("/api/qr")({
               qrToken: body.qrToken,
               deviceId: body.deviceId,
               claimCode: body.claimCode,
+              environment: body.environment,
               location: body.location,
               modelName: body.modelName,
+              sensorMode: body.sensorMode,
             });
             if (!result.ok) {
               const status =
                 result.code === "OWNED_BY_OTHER"
                   ? 409
-                  : result.code === "QR_REVOKED" || result.code === "INVALID_CLAIM_CODE"
+                  : result.code === "QR_REVOKED" ||
+                      result.code === "QR_EXPIRED" ||
+                      result.code === "INVALID_CLAIM_CODE"
                     ? 403
-                    : 404;
+                    : result.code === "INVALID_QR"
+                      ? 400
+                      : 404;
               return Response.json(result, { status });
             }
             const { dispatchAutomationEvent } = await import("@/lib/automation");

@@ -128,6 +128,16 @@ describe("microtrap-logic", () => {
       filterLoad: 20,
     });
     expect(fault.map((a) => a.alertType)).toEqual(["sensor_fault"]);
+
+    const flowOnlyNormal = detectTelemetryAlerts({
+      flowRate: 6.2,
+      turbidity: null,
+      pressure: null,
+      filterLoad: 48,
+      sensorMode: "flow_only",
+    });
+    expect(flowOnlyNormal.map((a) => a.alertType)).toEqual(["clean_soon"]);
+    expect(flowOnlyNormal.some((a) => a.alertType === "sensor_fault")).toBe(false);
   });
 
   it("generates plain-words home status without AI buzzwords or capture % claims", () => {

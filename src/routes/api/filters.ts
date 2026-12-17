@@ -38,8 +38,10 @@ export const Route = createFileRoute("/api/filters")({
             filterDbId?: number;
             claimCode?: string;
             modelName?: string;
+            sensorMode?: string;
             location?: string;
             qrToken?: string;
+            environment?: string;
           };
           const parsedDbId =
             typeof body.filterDbId === "number"
@@ -49,7 +51,7 @@ export const Route = createFileRoute("/api/filters")({
                 : undefined;
           const parsedDeviceCode = typeof body.filterId === "string" ? body.filterId : undefined;
           const [
-            { db },
+            { db, ensureFilterSensorModeColumn },
             { accountFilters, filters },
             {
               claimFilterForUser,
@@ -65,6 +67,8 @@ export const Route = createFileRoute("/api/filters")({
             import("@/lib/portal-data"),
             import("@/lib/security"),
           ]);
+
+          await ensureFilterSensorModeColumn();
 
           if (body.action === "unpair") {
             const res = await unpairFilterForUser({
@@ -96,16 +100,22 @@ export const Route = createFileRoute("/api/filters")({
               deviceId: parsedDeviceCode,
               qrToken: body.qrToken,
               claimCode: body.claimCode,
+              environment: body.environment,
               location: body.location,
               modelName: body.modelName,
+              sensorMode: body.sensorMode,
             });
             if (!claimRes.ok) {
               const status =
                 claimRes.code === "OWNED_BY_OTHER"
                   ? 409
-                  : claimRes.code === "QR_REVOKED" || claimRes.code === "INVALID_CLAIM_CODE"
+                  : claimRes.code === "QR_REVOKED" ||
+                      claimRes.code === "QR_EXPIRED" ||
+                      claimRes.code === "INVALID_CLAIM_CODE"
                     ? 403
-                    : 404;
+                    : claimRes.code === "INVALID_QR"
+                      ? 400
+                      : 404;
               return Response.json(claimRes, { status });
             }
             return Response.json({ filter: claimRes.filter }, { status: 201 });
@@ -125,6 +135,7 @@ export const Route = createFileRoute("/api/filters")({
               deviceKeyHash: deviceKey.hash,
               deviceKeyLast4: deviceKey.last4,
               modelName: body.modelName?.trim() || "MicroTrap Pro v2",
+              sensorMode: body.sensorMode === "multi_sensor" ? "multi_sensor" : "flow_only",
               location: body.location?.trim() || "Residential Household",
               status: "active",
               installationStatus: "installed",

@@ -184,6 +184,7 @@ export const filters = pgTable("filters", {
   deviceKeyLast4: text("device_key_last4"),
   qrRevoked: boolean("qr_revoked").default(false).notNull(),
   modelName: text("model_name").default("MicroTrap Pro v2").notNull(),
+  sensorMode: text("sensor_mode").default("flow_only").notNull(), // 'flow_only' | 'multi_sensor'
   location: text("location").default("Residential Household").notNull(),
   status: text("status").default("active").notNull(),
   installationStatus: text("installation_status").default("installed").notNull(),

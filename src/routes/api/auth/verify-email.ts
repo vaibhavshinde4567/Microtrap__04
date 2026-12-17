@@ -39,6 +39,7 @@ export const Route = createFileRoute("/api/auth/verify-email")({
             pendingQrToken?: string;
             pendingDeviceId?: string;
             pendingClaimCode?: string;
+            pendingSensorMode?: string;
             location?: string;
           };
 
@@ -106,6 +107,7 @@ export const Route = createFileRoute("/api/auth/verify-email")({
               qrToken: body.pendingQrToken,
               deviceId: body.pendingDeviceId,
               claimCode: body.pendingClaimCode,
+              sensorMode: body.pendingSensorMode,
               location: body.location || verifiedUser!.address || undefined,
             });
           } else if (verifiedUser!.role === "user") {

@@ -63,16 +63,14 @@ export function buildInitialDemoState() {
 
   const history: TelemetryPoint[] = Array.from({ length: 16 }, (_, idx) => {
     const t = now - (15 - idx) * 5000;
-    const flow = Number((9.6 - idx * 0.14).toFixed(2));
-    const turbidity = Math.round(85 + idx * 5.2);
-    const pressure = Number((10.5 + idx * 0.38).toFixed(1));
-    const load = Number((22 + idx * 1.4).toFixed(1));
+    const flow = Number((9.6 - idx * 0.17).toFixed(2));
+    const load = Number(Math.min(100, Math.max(0, ((12 - flow) / 12) * 100)).toFixed(1));
     return {
       t,
       label: fmt(t),
       flow,
-      turbidity,
-      pressure,
+      turbidity: 0,
+      pressure: 0,
       load,
       brushActive: false,
     };
@@ -81,13 +79,16 @@ export function buildInitialDemoState() {
   const latest = history[history.length - 1]!;
   const reading: Reading = {
     flow: latest.flow,
-    turbidity: latest.turbidity,
-    pressure: latest.pressure,
+    turbidity: 0,
+    pressure: 0,
     filterLoad: latest.load,
     state: latest.load >= 40 ? "CLEAN SOON" : "NORMAL",
     brushActive: false,
     collectionLevel: 34,
     timestamp: latest.t,
+    sensorMode: "flow_only",
+    hasTurbiditySensor: false,
+    hasPressureSensor: false,
   };
 
   const washes: WashSessionSummary[] = [
